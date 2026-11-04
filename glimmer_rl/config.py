@@ -14,7 +14,7 @@ from typing import Any
 
 @dataclass
 class TaskConfig:
-    benchmark: str = "libero-10"
+    benchmark: str = "libero_10"
     task_id: int = 0
     init_state_id: int = 11
 
