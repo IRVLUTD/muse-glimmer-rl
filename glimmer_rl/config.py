@@ -27,6 +27,11 @@ class TaskConfig:
 
     camera_names: tuple[str, ...] = ("agentview", "robot0_eye_in_hand")
     image_size: int = 256
+    
+    # Absolute-pose controller. Objects of interest and their
+    # destinations are read from the task's BDDL goal predicates
+    move_tolerance_m: float = 0.005
+    settle_steps: int = 5
 
 
 @dataclass
@@ -42,7 +47,9 @@ class RewardConfig:
     repeated_invalid_cost: float = 0.10
 
     # subgoal terms
-    placed_weight: float = 0.50  # per object placed in the basket
+    # Per BDDL goal condition satisfied. Must exceed holding+lifted, or
+    # releasing an object into place would lower the potential.
+    placed_weight: float = 0.50
     holding_weight: float = 0.20
     lifted_weight: float = 0.10
     lift_threshold_m: float = 0.03

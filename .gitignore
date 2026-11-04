@@ -1,3 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv*/
+*.egg-info/
 third_party/
 models/
 .hf/
+runs/
+data/
+.DS_Store

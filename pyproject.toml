@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "muse-glimmer-rl"
+version = "0.1.0"
+description = "RL post-training for open-weight VLMs as closed-loop LIBERO robot policies"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy<2",
+    "torch>=2.4",
+    "transformers>=4.45",
+    "peft>=0.13",
+    "bitsandbytes>=0.44",
+    "accelerate>=1.0",
+    "pillow>=10.0",
+    "imageio>=2.34",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+# LIBERO and robosuite are installed separately from git -- they are not
+# numpy-2 clean and pin conflicting versions. See scripts/setup.sh.
+[tool.setuptools.packages.find]
+include = ["glimmer_rl*"]
