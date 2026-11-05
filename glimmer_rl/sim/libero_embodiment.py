@@ -2,14 +2,6 @@
 author: May Lynn Espinola
 email : maylynnespinola {at} gmail {dot} com
 LIBERO embodiment: bounded absolute-pose control and physical-state probes.
-
-Owns physics and geometry only -- no prompts, no reward arithmetic, no
-model. Those live above this layer.
-
-What counts as progress comes from the task's own BDDL goal predicates,
-never from a geometric guess: a containment box can disagree with the
-simulator's success check, and then the shaped reward is training the
-policy toward something the benchmark does not score.
 """
 
 from __future__ import annotations
@@ -99,9 +91,7 @@ class LiberoEmbodiment:
         """(object, destination, satisfied) for every two-argument goal.
 
         A BDDL goal like ("In", "alphabet_soup_1", "basket_1_contain_region")
-        names what must move and where it must end up. Reading the goal is
-        how the objects of interest are identified -- there is no name
-        matching and no hardcoded object list anywhere in this file.
+        names what must move and where it must end up.
         """
         out = []
         for g in self.goals():
