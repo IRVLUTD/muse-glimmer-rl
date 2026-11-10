@@ -50,6 +50,39 @@ def _decode_image(payload: dict) -> np.ndarray:
     )
 
 
+def _encode_start(start) -> dict | None:
+    """Start -> JSON. The sim_state array travels as a plain list."""
+    if start is None:
+        return None
+    return {
+        "init_state": int(start.init_state),
+        "settle_gripper": float(start.settle_gripper),
+        "label": str(start.label),
+        "sim_state": (
+            None if start.sim_state is None
+            else np.asarray(start.sim_state, dtype=float).tolist()
+        ),
+    }
+
+
+def _decode_start(payload: dict | None):
+    if payload is None:
+        return None
+    from ..starts import Start
+
+    return Start(
+        suite="",
+        task_id=0,
+        init_state=int(payload["init_state"]),
+        sim_state=(
+            None if payload.get("sim_state") is None
+            else np.asarray(payload["sim_state"], dtype=float)
+        ),
+        settle_gripper=float(payload.get("settle_gripper", -1.0)),
+        label=str(payload.get("label", "")),
+    )
+
+
 # ======================================================================
 # child: serves one embodiment
 # ======================================================================
@@ -84,7 +117,7 @@ def _serve() -> None:
                 reply({"ok": True, "describe": embodiment.describe()})
 
             elif op == "reset":
-                obs = embodiment.reset()
+                obs = embodiment.reset(_decode_start(request.get("start")))
                 reply(
                     {
                         "ok": True,
@@ -269,8 +302,10 @@ class EmbodimentWorker:
             "truncated": bool(response.get("truncated", False)),
         }
 
-    def reset(self) -> dict:
-        return self._unpack(self._rpc({"op": "reset"}))
+    def reset(self, start=None) -> dict:
+        return self._unpack(
+            self._rpc({"op": "reset", "start": _encode_start(start)})
+        )
 
     def move_to(self, target, gripper: float) -> dict:
         return self._unpack(self._rpc({

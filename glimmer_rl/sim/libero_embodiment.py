@@ -169,18 +169,31 @@ class LiberoEmbodiment:
     # lifecycle
     # ------------------------------------------------------------------
 
-    def reset(self) -> dict:
+    def reset(self, start=None) -> dict:
+        """Restore a Start, or the config's initial state when given None."""
         self.env.reset()
-        obs = self.env.set_init_state(self.init_states[self.cfg.init_state_id])
+
+        if start is not None and start.sim_state is not None:
+            obs = self.env.set_init_state(
+                np.asarray(start.sim_state, dtype=float)
+            )
+        else:
+            index = self.cfg.init_state_id if start is None else start.init_state
+            obs = self.env.set_init_state(self.init_states[index])
         self._sim_steps = 0
 
         # Settle before measuring: set_init_state can leave objects a
         # millimetre above the table, so the first frame would catch them
         # mid-drop and the rest heights would be wrong.
-        hold_open = np.zeros(_ACTION_DIM, dtype=np.float64)
-        hold_open[_GRIPPER_IDX] = _OPEN
+        #
+        # The gripper command matters for demo starts: a state captured
+        # mid-carry must settle CLOSED, or the hand opens and drops the
+        # object before the first decision.
+        settle_gripper = _OPEN if start is None else start.settle_gripper
+        hold = np.zeros(_ACTION_DIM, dtype=np.float64)
+        hold[_GRIPPER_IDX] = settle_gripper
         for _ in range(10):
-            obs, _, _, _ = self.env.step(hold_open)
+            obs, _, _, _ = self.env.step(hold)
             self._sim_steps += 1
 
         # Absolute pose control from here on. Must come after the settle
