@@ -91,6 +91,21 @@ class PolicyConfig:
     load_in_4bit: bool = True
     dtype: str = "bfloat16"
 
+    # GPU placement. "auto" shards across every visible CUDA device;
+    # restrict which ones with CUDA_VISIBLE_DEVICES rather than here, so
+    # the perception services can keep the GPUs they were given.
+    device_map: str = "auto"
+
+    max_memory_gb: tuple[float, ...] = ()
+    cpu_offload_gb: float = 0.0
+
+    # Trades ~30-40% speed for a large activation-memory saving. Usually
+    # what makes a long multimodal prompt fit at all.
+    gradient_checkpointing: bool = False
+
+    # e.g. "flash_attention_2" or "sdpa"; None uses the model default.
+    attn_implementation: str | None = None
+
     lora_rank: int = 16
     lora_alpha: int = 32
     lora_dropout: float = 0.0

@@ -55,6 +55,7 @@ def main() -> None:
 
     env = RobotEnv(cfg)
     policy = GlimmerPolicy(cfg.policy, env.system_prompt)
+    print(f"[policy] {json.dumps(policy.summary())}")
 
     label = "base"
     if args.checkpoint is not None:

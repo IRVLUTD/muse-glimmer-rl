@@ -69,6 +69,7 @@ def set_seed(seed: int) -> None:
 # collection
 # ======================================================================
 
+
 def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
     """Collect at least decisions_per_update decisions.
 
@@ -114,25 +115,32 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
             episode_start = len(buffer)
             continue
 
-        buffer.append(Decision(
-            observations=list(observations),
-            replies=list(replies),
-            response_ids=act.response_ids,
-            old_logprobs=act.logprobs,
-            value=act.value,
-            reward=result.reward - kl,
-            done=result.done,
-            parts={**result.parts, "kl": -kl},
-        ))
+        buffer.append(
+            Decision(
+                observations=list(observations),
+                replies=list(replies),
+                response_ids=act.response_ids,
+                old_logprobs=act.logprobs,
+                value=act.value,
+                reward=result.reward - kl,
+                done=result.done,
+                parts={**result.parts, "kl": -kl},
+            )
+        )
 
-        log.write(json.dumps({
-            "kind": "decision",
-            "reward": result.reward,
-            "kl": kl,
-            "value": act.value,
-            "parts": result.parts,
-            **result.info,
-        }) + "\n")
+        log.write(
+            json.dumps(
+                {
+                    "kind": "decision",
+                    "reward": result.reward,
+                    "kl": kl,
+                    "value": act.value,
+                    "parts": result.parts,
+                    **result.info,
+                }
+            )
+            + "\n"
+        )
         log.flush()
 
         if result.done:
@@ -173,12 +181,12 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
 # optimization
 # ======================================================================
 
+
 def optimize(policy, optimizer, buffer, cfg, update_index) -> dict:
     advantages = normalize([d.advantage for d in buffer])
     value_only = update_index < cfg.ppo.value_warmup_updates
 
-    totals = {"policy_loss": 0.0, "value_loss": 0.0,
-              "clipfrac": 0.0, "approx_kl": 0.0}
+    totals = {"policy_loss": 0.0, "value_loss": 0.0, "clipfrac": 0.0, "approx_kl": 0.0}
     steps = 0
 
     for _ in range(cfg.ppo.epochs_per_update):
@@ -234,6 +242,7 @@ def optimize(policy, optimizer, buffer, cfg, update_index) -> dict:
 # entry point
 # ======================================================================
 
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", type=Path, default=Path("runs/debug"))
@@ -251,12 +260,15 @@ def main() -> None:
     cfg.save()
     set_seed(cfg.seed)
 
-    print(f"[run] {cfg.run_dir}  reward={cfg.reward.name}  "
-          f"task={cfg.task.benchmark}:{cfg.task.task_id} "
-          f"state={cfg.task.init_state_id}")
+    print(
+        f"[run] {cfg.run_dir}  reward={cfg.reward.name}  "
+        f"task={cfg.task.benchmark}:{cfg.task.task_id} "
+        f"state={cfg.task.init_state_id}"
+    )
 
     env = RobotEnv(cfg)
     policy = GlimmerPolicy(cfg.policy, env.system_prompt)
+    print(f"[policy] {json.dumps(policy.summary())}")
     optimizer = torch.optim.AdamW(
         list(policy.trainable_parameters()), lr=cfg.ppo.learning_rate
     )
@@ -288,8 +300,11 @@ def main() -> None:
                 f"ep={row['episodes']} succ={row['successes']} "
                 f"kl={row['approx_kl']:.4f} clip={row['clipfrac']:.3f} "
                 f"gn={row['grad_norm']:.2f}"
-                + (f" crashed={row['crashed_episodes']}"
-                   if row["crashed_episodes"] else "")
+                + (
+                    f" crashed={row['crashed_episodes']}"
+                    if row["crashed_episodes"]
+                    else ""
+                )
                 + ("  (value warmup)" if row["value_only"] else "")
             )
 
