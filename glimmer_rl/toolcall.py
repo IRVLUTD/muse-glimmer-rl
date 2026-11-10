@@ -26,12 +26,13 @@ class Done:
 
 @dataclass(frozen=True)
 class GiveUp:
-    reason: str
+    reason: str = ""
 
 
 @dataclass(frozen=True)
 class Invalid:
     reason: str
+    reply: str = ""
 
 
 ToolCall = MoveTo | Done | GiveUp | Invalid

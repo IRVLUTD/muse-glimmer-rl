@@ -80,6 +80,7 @@ def main() -> None:
             try:
                 while True:
                     act = policy.act(observations, replies)
+                    print(f"  episode {index}, reply {len(replies) + 1}: {act.reply}", flush=True)
                     result = env.step(act.reply)
                     total += result.reward
                     if result.done:
