@@ -13,7 +13,6 @@ import os
 import subprocess
 import sys
 from dataclasses import asdict
-from pathlib import Path
 
 import numpy as np
 
@@ -217,7 +216,7 @@ class EmbodimentWorker:
         env = dict(os.environ)
         env.setdefault("MUJOCO_GL", "egl")
         self.process = subprocess.Popen(
-            [sys.executable, "-u", str(Path(__file__).resolve()), "--serve"],
+            [sys.executable, "-u", "-m", "glimmer_rl.sim.libero_worker", "--serve"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,            # child's logs flow to our terminal

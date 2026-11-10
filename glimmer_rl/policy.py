@@ -73,7 +73,7 @@ class GlimmerPolicy:
         device: str | None = None,
     ):
         from peft import LoraConfig, get_peft_model
-        from transformers import AutoModelForVision2Seq, AutoProcessor
+        from transformers import AutoModelForImageTextToText, AutoProcessor
 
         self.cfg = cfg
         self.system_prompt = system_prompt
@@ -103,6 +103,7 @@ class GlimmerPolicy:
                 bnb_4bit_compute_dtype=dtype,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
+                llm_int8_skip_modules=["vision_tower"],
             )
 
         load_kwargs = dict(
@@ -123,7 +124,7 @@ class GlimmerPolicy:
             load_kwargs["attn_implementation"] = cfg.attn_implementation
 
         self.processor = AutoProcessor.from_pretrained(cfg.model_path)
-        base = AutoModelForVision2Seq.from_pretrained(   # CHECK model class
+        base = AutoModelForImageTextToText.from_pretrained(
             cfg.model_path, **load_kwargs
         )
         if not cuda:

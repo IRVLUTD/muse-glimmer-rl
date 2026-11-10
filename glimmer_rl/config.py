@@ -16,7 +16,7 @@ from typing import Any
 class TaskConfig:
     benchmark: str = "libero_10"
     task_id: int = 0
-    init_state_id: int = 11
+    init_state_id: int = 0
 
     # model limits
     max_calls: int = 80
