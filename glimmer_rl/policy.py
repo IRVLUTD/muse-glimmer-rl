@@ -103,7 +103,6 @@ class GlimmerPolicy:
                 bnb_4bit_compute_dtype=dtype,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
-                llm_int8_skip_modules=["vision_tower"],
             )
 
         load_kwargs = dict(
