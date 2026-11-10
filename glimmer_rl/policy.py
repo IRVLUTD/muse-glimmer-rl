@@ -103,6 +103,10 @@ class GlimmerPolicy:
                 bnb_4bit_compute_dtype=dtype,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
+                # MuseGlimmerVisionPatchEmbedder casts pixels to this
+                # layer's weight dtype. A 4-bit weight is stored as uint8,
+                # which causes its output to reach LayerNorm as bytes.
+                llm_int8_skip_modules=["patch_embedding"],
             )
 
         load_kwargs = dict(
