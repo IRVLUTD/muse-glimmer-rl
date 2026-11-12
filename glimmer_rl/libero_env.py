@@ -60,6 +60,7 @@ class Observation:
 
     text: str
     images: list = field(default_factory=list)
+    hand_position: np.ndarray | None = None
 
 
 @dataclass
@@ -106,7 +107,8 @@ class RobotEnv:
         # Object positions are deliberately absent. The policy must
         # localize from the images -- feeding it ground-truth poses would
         # remove the perception problem this work is testing.
-        return Observation(text=text, images=list(packet["images"].values()))
+        return Observation(text=text, images=list(packet["images"].values()),
+                           hand_position=np.asarray(hand, dtype=float).copy())
 
     # -- lifecycle ------------------------------------------------------
 
