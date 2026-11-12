@@ -202,6 +202,8 @@ class RunConfig:
 
     def validate(self) -> None:
         p = self.ppo
+        if p.minibatch_decisions <= 0 or p.decisions_per_update <= 0:
+            raise ValueError("decision counts must be positive")
         if p.decisions_per_update % p.minibatch_decisions != 0:
             raise ValueError(
                 "decisions_per_update must divide evenly by minibatch_decisions"

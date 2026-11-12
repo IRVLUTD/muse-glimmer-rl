@@ -172,6 +172,9 @@ class LiberoEmbodiment:
     def reset(self, start=None) -> dict:
         """Restore a Start, or the config's initial state when given None."""
         self.env.reset()
+        # A previous episode switches this controller to absolute mode.
+        # The settling action below is a zero *delta*, including on reset 2+.
+        self._robot.controller.use_delta = True
 
         if start is not None and start.sim_state is not None:
             obs = self.env.set_init_state(

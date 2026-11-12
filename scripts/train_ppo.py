@@ -17,13 +17,14 @@ from __future__ import annotations
 import argparse
 import json
 import random
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from glimmer_rl import checkpoint
+from glimmer_rl.live import publish
 from glimmer_rl.config import RunConfig
 from glimmer_rl.libero_env import Observation, RobotEnv
 from glimmer_rl.policy import GlimmerPolicy
@@ -89,6 +90,7 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
     replies: list[str] = []
 
     while True:
+        publish(cfg, env, observations, replies, phase="generating")
         act = policy.act(observations, replies)
 
         # Frozen-base log-probs for the KL term, on the SAME tokens we
@@ -99,6 +101,21 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
             )
         kl = kl_penalty(act.logprobs, base_logprobs.cpu(), cfg.ppo)
 
+        if not buffer:
+            replay, replay_value = policy.score(
+                observations, replies, act.response_ids, with_grad=False
+            )
+            if replay.shape != act.logprobs.shape or not torch.isfinite(replay).all():
+                raise RuntimeError("PPO replay produced invalid token log probabilities")
+            if replay.numel():
+                difference = (replay.cpu() - act.logprobs).abs().max().item()
+                print(f"[check] generation/replay max logprob difference={difference:.6f}", flush=True)
+                if difference > 0.1:
+                    raise RuntimeError("Generation and replay probabilities differ; PPO ratios would be invalid")
+            if not torch.isfinite(replay_value):
+                raise RuntimeError("PPO replay produced a non-finite value")
+
+        previous_state = env._prev
         try:
             result = env.step(act.reply)
         except WorkerCrashed as exc:
@@ -107,6 +124,8 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
             # policy that crashing the simulator ends a bad episode
             # cheaply.
             print(f"[worker] crashed ({exc}); discarding episode")
+            log.write(json.dumps({"kind": "episode_discarded", "reason": str(exc)}) + "\n")
+            log.flush()
             del buffer[episode_start:]
             crashed += 1
             env.worker.restart()
@@ -114,6 +133,9 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
             replies = []
             episode_start = len(buffer)
             continue
+
+        publish(cfg, env, observations, replies + [act.reply],
+                phase="decision complete", result=result, kl=kl, previous_state=previous_state)
 
         buffer.append(
             Decision(
@@ -134,8 +156,15 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
                     "kind": "decision",
                     "reward": result.reward,
                     "kl": kl,
+                    "training_reward": result.reward - kl,
                     "value": act.value,
                     "parts": result.parts,
+                    "reply": act.reply,
+                    "state_before": asdict(previous_state),
+                    "state_after": asdict(env._prev),
+                    "done": result.done,
+                    "outcome": result.outcome,
+                    "success": result.success,
                     **result.info,
                 }
             )
@@ -227,7 +256,8 @@ def optimize(policy, optimizer, buffer, cfg, update_index) -> dict:
                 steps += 1
 
             grad_norm = torch.nn.utils.clip_grad_norm_(
-                list(policy.trainable_parameters()), cfg.ppo.max_grad_norm
+                list(policy.trainable_parameters()), cfg.ppo.max_grad_norm,
+                error_if_nonfinite=True,
             )
             optimizer.step()
 
@@ -256,6 +286,10 @@ def main() -> None:
     if args.updates is not None:
         cfg.ppo.total_updates = args.updates
     cfg.validate()
+    if cfg.policy.temperature != 1.0 or cfg.policy.top_p != 1.0:
+        raise ValueError("PPO scoring requires temperature=1 and top_p=1")
+    if cfg.ppo.gamma != 1.0:
+        raise ValueError("the current potential-based reward requires gamma=1")
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
     cfg.save()
     set_seed(cfg.seed)

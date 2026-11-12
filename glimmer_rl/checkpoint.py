@@ -95,7 +95,9 @@ def load(
             torch.load(adapter_dir / "adapter_model.bin", map_location="cpu"),
         )
 
-    state = torch.load(path / "trainer_state.pt", map_location="cpu")
+    # Our own checkpoint contains Python and NumPy RNG objects, not just
+    # tensors. Load only trusted checkpoints: pickle can execute code.
+    state = torch.load(path / "trainer_state.pt", map_location="cpu", weights_only=False)
     policy.value_head.load_state_dict(state["value_head"])
     if optimizer is not None:
         optimizer.load_state_dict(state["optimizer"])

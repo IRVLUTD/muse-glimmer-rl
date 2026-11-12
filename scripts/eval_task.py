@@ -22,6 +22,7 @@ import numpy as np
 import torch
 
 from glimmer_rl import checkpoint
+from glimmer_rl.live import publish
 from glimmer_rl.config import RunConfig
 from glimmer_rl.libero_env import RobotEnv
 from glimmer_rl.policy import GlimmerPolicy
@@ -79,9 +80,13 @@ def main() -> None:
 
             try:
                 while True:
+                    publish(cfg, env, observations, replies, phase="generating")
                     act = policy.act(observations, replies)
                     print(f"  episode {index}, reply {len(replies) + 1}: {act.reply}", flush=True)
+                    previous_state = env._prev
                     result = env.step(act.reply)
+                    publish(cfg, env, observations, replies + [act.reply],
+                            phase="decision complete", result=result, previous_state=previous_state)
                     total += result.reward
                     if result.done:
                         record = result

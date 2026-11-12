@@ -70,6 +70,8 @@ def list_runs(root: Path) -> list[dict]:
 
 
 def load_run(root: Path, name: str) -> dict:
+    if not name or Path(name).name != name or name in {".", ".."}:
+        return {"error": "invalid run name"}
     directory = root / name
     if not directory.is_dir():
         return {"error": f"no such run: {name}"}
@@ -97,6 +99,7 @@ def load_run(root: Path, name: str) -> dict:
         "episodes": read_jsonl(directory / "episodes.jsonl", limit=100),
         "decisions": read_jsonl(directory / "decisions.jsonl", limit=100),
         "checkpoints": checkpoints,
+        "live": json.loads((directory / "live.json").read_text()) if (directory / "live.json").exists() else None,
     }
 
 
@@ -125,6 +128,9 @@ PAGE = """<!doctype html>
  td:first-child{color:var(--dim);white-space:nowrap}
  pre{margin:0;max-height:260px;overflow:auto;font-size:12px;color:var(--dim)}
  svg{width:100%;height:150px;display:block}
+ .live{grid-column:1/-1}.frames{display:flex;gap:10px;flex-wrap:wrap}
+ .frames img{width:min(320px,100%);image-rendering:auto;border-radius:6px}
+ .live pre{white-space:pre-wrap;max-height:360px;color:var(--fg)}
 </style></head>
 <body>
 <header>
@@ -162,6 +168,7 @@ function table(obj){
 
 async function show(name){
   const data = await (await fetch('/api/run?name='+encodeURIComponent(name))).json();
+  if(document.getElementById('run').value !== name) return;
   const m = data.metrics || [];
   const last = m[m.length-1] || null;
   document.getElementById('meta').textContent =
@@ -169,6 +176,8 @@ async function show(name){
 
   const cards = [];
   const push = (title, body) => cards.push(`<div class="card"><h2>${title}</h2>${body}</div>`);
+
+  cards.push('<div class="card live" id="live"><h2>Live decision</h2><div id="live-content"></div></div>');
 
   push('mean reward', chart(m,'mean_reward','#7aa2f7'));
   push('success rate', chart(m,'success_rate','#9ece6a'));
@@ -192,6 +201,25 @@ async function show(name){
        : '<div class="missing">none recorded</div>');
 
   document.getElementById('main').innerHTML = cards.join('');
+  const root=document.getElementById('live-content'), live=data.live;
+  if(!live){root.textContent='No live snapshot yet. Start a new evaluation or training run.'; return;}
+  const add=(title,value)=>{const h=document.createElement('h3');h.textContent=title;root.appendChild(h);const p=document.createElement('pre');p.textContent=typeof value==='string'?value:JSON.stringify(value,null,2);root.appendChild(p);};
+  add('Status', `${live.phase} · ${new Date(live.timestamp*1000).toLocaleString()} · ${JSON.stringify(live.task)}`);
+  add('System prompt',live.system_prompt);
+  (live.history||[]).forEach((item,i)=>{
+    add(`Observation ${i+1}`,item.text);
+    const frames=document.createElement('div');frames.className='frames';
+    (item.images||[]).forEach((src,j)=>{const box=document.createElement('figure');const img=document.createElement('img');img.src=src;img.alt=(live.camera_names||[])[j]||`Camera ${j+1}`;const caption=document.createElement('figcaption');caption.textContent=img.alt;box.append(img,caption);frames.appendChild(box);});
+    root.appendChild(frames);
+    if(item.reply!==null) add(`Reply ${i+1}`,item.reply);
+  });
+  if(live.decision) add('Decision and reward',live.decision);
+  if(live.previous_decision) add('Previous decision and reward',live.previous_decision);
+  add('Simulator state before',live.state_before);
+  if(live.state_after) add('Simulator state after',live.state_after);
+  add('Reward potential before',live.potential_detail_before);
+  if(live.potential_detail_after) add('Reward potential after',live.potential_detail_after);
+  add('Reward settings',live.reward_config);
 }
 
 async function boot(){
@@ -211,7 +239,13 @@ async function boot(){
     '<div class="card"><h2>no runs</h2><div class="missing">nothing in the runs root yet</div></div>';
 }
 boot();
-setInterval(()=>{ const s=document.getElementById('run'); if(s.value) show(s.value); }, 5000);
+setInterval(async()=>{ const s=document.getElementById('run'); const selected=s.value;
+  const runs=await (await fetch('/api/runs')).json();
+  const known=new Set([...s.options].map(o=>o.value));
+  runs.forEach(r=>{if(!known.has(r.name)){const o=document.createElement('option');o.value=r.name;o.textContent=`${r.name} (${r.kind})`;s.appendChild(o);}});
+  if(!selected && runs.length) s.value=runs[0].name;
+  if(s.value) show(s.value);
+}, 5000);
 </script></body></html>
 """
 

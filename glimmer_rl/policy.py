@@ -158,6 +158,9 @@ class GlimmerPolicy:
             target_modules=list(cfg.lora_targets),
             task_type="CAUSAL_LM",
         ))
+        # Generation and teacher-forced PPO scoring must use identical
+        # dropout behavior. Eval mode does not disable gradients.
+        self.model.eval()
 
         hidden = getattr(base.config, "text_config", base.config).hidden_size
         # fp32, and on the device where the final hidden states live --
