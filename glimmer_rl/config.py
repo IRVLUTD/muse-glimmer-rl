@@ -90,7 +90,9 @@ class RewardConfig:
 class PolicyConfig:
     model_path: str = "models/Muse-Glimmer-30B"
     load_in_4bit: bool = True
-    dtype: str = "bfloat16"
+    # Float32 greatly reduced generation/replay log-prob drift in the
+    # task-0 GPU diagnostic. Base weights remain 4-bit when enabled.
+    dtype: str = "float32"
 
     # GPU placement. "auto" shards across every visible CUDA device;
     # restrict which ones with CUDA_VISIBLE_DEVICES rather than here, so
