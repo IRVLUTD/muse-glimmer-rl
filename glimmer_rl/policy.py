@@ -209,6 +209,22 @@ class GlimmerPolicy:
         with self.model.disable_adapter():
             yield
 
+    @contextmanager
+    def optimization_mode(self):
+        """Activate checkpointed training layers while keeping dropout off.
+
+        Transformers checkpointing layers check module.training, so a
+        model left in eval mode will not checkpoint even when enabled.
+        """
+        self.model.train()
+        for module in self.model.modules():
+            if isinstance(module, nn.modules.dropout._DropoutNd):
+                module.eval()
+        try:
+            yield
+        finally:
+            self.model.eval()
+
     # -- prompt ---------------------------------------------------------
 
     def _build(self, observations: list[Observation], replies: list[str]):

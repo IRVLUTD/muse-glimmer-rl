@@ -13,6 +13,21 @@ HAS_DEPS = all(importlib.util.find_spec(name) is not None for name in ('numpy', 
 
 @unittest.skipUnless(HAS_DEPS, 'training dependencies not installed')
 class TrainingSmoke(unittest.TestCase):
+    def test_optimization_mode_activates_checkpointing_and_restores_eval(self):
+        import torch
+        from glimmer_rl.policy import GlimmerPolicy
+
+        policy = GlimmerPolicy.__new__(GlimmerPolicy)
+        policy.model = torch.nn.Sequential(torch.nn.Linear(2, 2), torch.nn.Dropout(0.5))
+        policy.model.eval()
+        with self.assertRaisesRegex(RuntimeError, 'test'):
+            with policy.optimization_mode():
+                self.assertTrue(policy.model.training)
+                self.assertTrue(policy.model[0].training)
+                self.assertFalse(policy.model[1].training)
+                raise RuntimeError('test')
+        self.assertFalse(policy.model.training)
+
     def test_episode_limit_logs_and_update(self):
         import torch
         from glimmer_rl.config import RunConfig
@@ -43,6 +58,8 @@ class TrainingSmoke(unittest.TestCase):
             def act(self, observations, replies):
                 return ActResult('move_to()', torch.tensor([1]), torch.tensor([0.]), 0.)
             def base_only(self):
+                return nullcontext()
+            def optimization_mode(self):
                 return nullcontext()
             def score(self, observations, replies, response_ids, with_grad=True):
                 return self.weight.reshape(1), self.weight

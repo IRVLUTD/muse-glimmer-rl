@@ -273,11 +273,19 @@ def collect(env, policy, cfg, log, *, episode_limit=None, tracker=None,
 
 
 def optimize(policy, optimizer, buffer, cfg, update_index) -> dict:
+    # Transformer checkpointing is active only in training mode. Disable
+    # dropout separately, and always return to eval mode for sampling.
+    with policy.optimization_mode():
+        return _optimize_training_mode(policy, optimizer, buffer, cfg, update_index)
+
+
+def _optimize_training_mode(policy, optimizer, buffer, cfg, update_index) -> dict:
     advantages = normalize([d.advantage for d in buffer])
     value_only = update_index < cfg.ppo.value_warmup_updates
 
     totals = {"policy_loss": 0.0, "value_loss": 0.0, "clipfrac": 0.0, "approx_kl": 0.0}
     steps = 0
+    checked_training_mode = False
 
     for _ in range(cfg.ppo.epochs_per_update):
         order = np.random.permutation(len(buffer))
@@ -291,6 +299,12 @@ def optimize(policy, optimizer, buffer, cfg, update_index) -> dict:
                 new_logprobs, new_value = policy.score(
                     decision.observations, decision.replies, decision.response_ids
                 )
+                if not checked_training_mode and new_logprobs.numel():
+                    difference = (new_logprobs.detach().cpu() - decision.old_logprobs).abs().max().item()
+                    print(f"[check] training-mode/replay max logprob difference={difference:.6f}", flush=True)
+                    if not np.isfinite(difference) or difference > 0.1:
+                        raise RuntimeError("Training-mode and behavior probabilities differ; PPO ratios would be invalid")
+                    checked_training_mode = True
                 vloss = value_loss(new_value, decision.value, decision.ret, cfg.ppo)
 
                 if value_only:
