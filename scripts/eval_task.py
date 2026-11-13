@@ -34,11 +34,19 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--config", type=Path, default=None)
-    parser.add_argument("--checkpoint", type=Path, default=None,
-                        help="adapter to load; omit to evaluate base Glimmer")
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="adapter to load; omit to evaluate base Glimmer",
+    )
     parser.add_argument("--episodes", type=int, default=10)
-    parser.add_argument("--init-state", type=int, default=None,
-                        help="override the config's initial state")
+    parser.add_argument(
+        "--init-state",
+        type=int,
+        default=None,
+        help="override the config's initial state",
+    )
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
@@ -54,7 +62,11 @@ def main() -> None:
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
-    env = RobotEnv(cfg)
+    if cfg.task.controller == "llm_libero":
+        from glimmer_rl.upstream_env import UpstreamRobotEnv
+        env = UpstreamRobotEnv(cfg)
+    else:
+        env = RobotEnv(cfg)
     policy = GlimmerPolicy(cfg.policy, env.system_prompt)
     print(f"[policy] {json.dumps(policy.summary())}")
 
@@ -62,8 +74,10 @@ def main() -> None:
     if args.checkpoint is not None:
         checkpoint.load(args.checkpoint, policy=policy, restore_rng=False)
         label = str(args.checkpoint)
-    print(f"[eval] policy={label} state={cfg.task.init_state_id} "
-          f"episodes={args.episodes}")
+    print(
+        f"[eval] policy={label} state={cfg.task.init_state_id} "
+        f"episodes={args.episodes}"
+    )
 
     episodes_log = (cfg.run_dir / "episodes.jsonl").open("a")
     successes = 0
@@ -82,11 +96,21 @@ def main() -> None:
                 while True:
                     publish(cfg, env, observations, replies, phase="generating")
                     act = policy.act(observations, replies)
-                    print(f"  episode {index}, reply {len(replies) + 1}: {act.reply}", flush=True)
+                    print(
+                        f"  episode {index}, reply {len(replies) + 1}: {act.reply}",
+                        flush=True,
+                    )
                     previous_state = env._prev
                     result = env.step(act.reply)
-                    publish(cfg, env, observations, replies + [act.reply],
-                            phase="decision complete", result=result, previous_state=previous_state)
+                    publish(
+                        cfg,
+                        env,
+                        observations,
+                        replies + [act.reply],
+                        phase="decision complete",
+                        result=result,
+                        previous_state=previous_state,
+                    )
                     total += result.reward
                     if result.done:
                         record = result
@@ -99,24 +123,32 @@ def main() -> None:
                 print(f"  episode {index}: worker crashed ({exc})")
                 crashed += 1
                 env.worker.restart()
-                episodes_log.write(json.dumps(
-                    {"episode": index, "outcome": "infrastructure_error"}
-                ) + "\n")
+                episodes_log.write(
+                    json.dumps({"episode": index, "outcome": "infrastructure_error"})
+                    + "\n"
+                )
                 continue
 
             completed += 1
             successes += int(record.success)
             outcomes[record.outcome] += 1
-            episodes_log.write(json.dumps({
-                "episode": index,
-                "success": bool(record.success),
-                "outcome": record.outcome,
-                "reward": total,
-                **record.info,
-            }) + "\n")
+            episodes_log.write(
+                json.dumps(
+                    {
+                        "episode": index,
+                        "success": bool(record.success),
+                        "outcome": record.outcome,
+                        "reward": total,
+                        **record.info,
+                    }
+                )
+                + "\n"
+            )
             episodes_log.flush()
-            print(f"  episode {index}: {record.outcome} "
-                  f"reward={total:+.3f} calls={record.info['calls']}")
+            print(
+                f"  episode {index}: {record.outcome} "
+                f"reward={total:+.3f} calls={record.info['calls']}"
+            )
     finally:
         episodes_log.close()
         env.close()
@@ -133,8 +165,10 @@ def main() -> None:
     }
     (cfg.run_dir / "summary.json").write_text(json.dumps(summary, indent=2))
 
-    print(f"\n{successes}/{completed} successes"
-          + (f"  ({crashed} infrastructure errors excluded)" if crashed else ""))
+    print(
+        f"\n{successes}/{completed} successes"
+        + (f"  ({crashed} infrastructure errors excluded)" if crashed else "")
+    )
     for outcome, count in outcomes.most_common():
         print(f"  {outcome:16s} {count}")
 

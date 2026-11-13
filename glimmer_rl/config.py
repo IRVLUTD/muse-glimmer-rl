@@ -17,6 +17,7 @@ class TaskConfig:
     benchmark: str = "libero_10"
     task_id: int = 0
     init_state_id: int = 0
+    controller: str = "llm_libero"
 
     # model limits
     max_calls: int = 80
@@ -202,6 +203,8 @@ class RunConfig:
 
     def validate(self) -> None:
         p = self.ppo
+        if self.task.controller not in ("llm_libero", "simplified"):
+            raise ValueError("task.controller must be llm_libero or simplified")
         if p.minibatch_decisions <= 0 or p.decisions_per_update <= 0:
             raise ValueError("decision counts must be positive")
         if p.decisions_per_update % p.minibatch_decisions != 0:

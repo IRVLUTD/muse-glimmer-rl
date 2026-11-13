@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+tracking = ["wandb"]
 
 # LIBERO and robosuite are installed separately from git -- they are not
 # numpy-2 clean and pin conflicting versions. See scripts/setup.sh.

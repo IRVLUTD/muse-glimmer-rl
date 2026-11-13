@@ -15,8 +15,13 @@ Resume from the newest checkpoint in a run folder:
 from __future__ import annotations
 
 import argparse
+import html
+import importlib.metadata
 import json
+import platform
 import random
+import subprocess
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -57,6 +62,8 @@ class Decision:
     advantage: float = 0.0
     ret: float = 0.0
     parts: dict = field(default_factory=dict)
+    episode: int = 0
+    number: int = 0
 
 
 def set_seed(seed: int) -> None:
@@ -71,7 +78,8 @@ def set_seed(seed: int) -> None:
 # ======================================================================
 
 
-def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
+def collect(env, policy, cfg, log, *, episode_limit=None, tracker=None,
+            episode_offset=0, decision_offset=0) -> tuple[list[Decision], dict]:
     """Collect at least decisions_per_update decisions.
 
     Collection continues past the target until the current episode ends,
@@ -85,6 +93,11 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
     successes = 0
     crashed = 0
     outcomes: dict[str, int] = {}
+    episode_reward = 0.0
+    episode_training_reward = 0.0
+    episode_decisions = 0
+    episode_started = time.monotonic()
+    observed_decisions = 0
 
     observations = [env.reset()]
     replies: list[str] = []
@@ -132,6 +145,9 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
             observations = [env.reset()]
             replies = []
             episode_start = len(buffer)
+            episode_reward = episode_training_reward = 0.0
+            episode_decisions = 0
+            episode_started = time.monotonic()
             continue
 
         publish(cfg, env, observations, replies + [act.reply],
@@ -147,13 +163,22 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
                 reward=result.reward - kl,
                 done=result.done,
                 parts={**result.parts, "kl": -kl},
+                episode=episode_offset + episodes + 1,
+                number=episode_decisions + 1,
             )
         )
+        observed_decisions += 1
+        episode_decisions += 1
+        episode_reward += result.reward
+        episode_training_reward += result.reward - kl
 
         log.write(
             json.dumps(
                 {
                     "kind": "decision",
+                    "episode": episode_offset + episodes + 1,
+                    "decision": episode_decisions,
+                    "response_tokens": int(act.response_ids.numel()),
                     "reward": result.reward,
                     "kl": kl,
                     "training_reward": result.reward - kl,
@@ -172,15 +197,43 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
         )
         log.flush()
 
+        if tracker:
+            import wandb
+            values = {'decision/index': decision_offset + observed_decisions,
+                      'decision/reward': result.reward, 'decision/training_reward': result.reward - kl,
+                      'decision/value': act.value, 'decision/kl_penalty': kl,
+                      'decision/response_tokens': int(act.response_ids.numel()),
+                      'decision/goals_satisfied': result.info.get('n_satisfied', 0),
+                      'decision/holding': int(bool(result.info.get('holding')))}
+            values['decision/reply'] = wandb.Html('<pre>' + html.escape(act.reply) + '</pre>')
+            values.update({f'decision/reward_{k}': v for k, v in result.parts.items()})
+            tracker.log(values)
+
         if result.done:
             episodes += 1
             successes += int(result.success)
             outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
-            if len(buffer) >= cfg.ppo.decisions_per_update:
+            episode_record = {'episode': episode_offset + episodes,
+                              'reward': episode_reward, 'training_reward': episode_training_reward,
+                              'decisions': episode_decisions, 'success': bool(result.success),
+                              'outcome': result.outcome, 'sim_steps': result.info.get('sim_steps'),
+                              'duration_s': time.monotonic() - episode_started}
+            with (cfg.run_dir / 'episodes.jsonl').open('a') as episode_log:
+                episode_log.write(json.dumps(episode_record) + '\n')
+            if tracker:
+                tracker.log({'episode/index': episode_offset + episodes,
+                             **{f'episode/{k}': v for k, v in episode_record.items()
+                                if k not in ('episode', 'outcome') and v is not None}})
+            print(f"[episode {episode_offset + episodes}] outcome={result.outcome} "
+                  f"reward={episode_reward:+.3f} calls={episode_decisions}", flush=True)
+            if len(buffer) >= cfg.ppo.decisions_per_update or (episode_limit and episodes >= episode_limit):
                 break
             observations = [env.reset()]
             replies = []
             episode_start = len(buffer)
+            episode_reward = episode_training_reward = 0.0
+            episode_decisions = 0
+            episode_started = time.monotonic()
         else:
             replies = replies + [act.reply]
             observations = observations + [result.obs]
@@ -193,6 +246,11 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
     )
     for decision, advantage, ret in zip(buffer, advantages, returns):
         decision.advantage, decision.ret = advantage, ret
+    with (cfg.run_dir / 'targets.jsonl').open('a') as target_log:
+        for decision, advantage, ret in zip(buffer, advantages, returns):
+            target_log.write(json.dumps({'episode': decision.episode, 'decision': decision.number,
+                                         'value': decision.value, 'advantage': advantage,
+                                         'return_target': ret, 'reward': decision.reward}) + '\n')
 
     return buffer, {
         "decisions": len(buffer),
@@ -203,6 +261,9 @@ def collect(env, policy, cfg, log) -> tuple[list[Decision], dict]:
         "outcomes": outcomes,
         "mean_reward": float(np.mean([d.reward for d in buffer])),
         "mean_value": float(np.mean([d.value for d in buffer])),
+        "mean_advantage": float(np.mean(advantages)),
+        "mean_return_target": float(np.mean(returns)),
+        "observed_decisions": observed_decisions,
     }
 
 
@@ -278,6 +339,12 @@ def main() -> None:
     parser.add_argument("--run-dir", type=Path, default=Path("runs/debug"))
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--updates", type=int, default=None)
+    parser.add_argument("--episodes", type=int, default=None,
+                        help="stop after this many completed episodes (including resumed episodes)")
+    parser.add_argument("--save-every", type=int, default=None)
+    parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
+    parser.add_argument("--wandb-project", default="muse-glimmer-rl")
+    parser.add_argument("--wandb-entity", default=None)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
@@ -285,12 +352,20 @@ def main() -> None:
     cfg.run_dir = args.run_dir
     if args.updates is not None:
         cfg.ppo.total_updates = args.updates
+    if args.save_every is not None:
+        cfg.ppo.save_every = args.save_every
+    if args.episodes is not None and args.episodes <= 0:
+        parser.error('--episodes must be positive')
+    if cfg.ppo.save_every <= 0:
+        parser.error('--save-every must be positive')
     cfg.validate()
     if cfg.policy.temperature != 1.0 or cfg.policy.top_p != 1.0:
         raise ValueError("PPO scoring requires temperature=1 and top_p=1")
     if cfg.ppo.gamma != 1.0:
         raise ValueError("the current potential-based reward requires gamma=1")
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
+    if (cfg.run_dir / 'metrics.jsonl').exists() and not args.resume:
+        raise FileExistsError('Run already has metrics; use --resume or a new --run-dir')
     cfg.save()
     set_seed(cfg.seed)
 
@@ -300,34 +375,88 @@ def main() -> None:
         f"state={cfg.task.init_state_id}"
     )
 
-    env = RobotEnv(cfg)
+    if cfg.task.controller == "llm_libero":
+        from glimmer_rl.upstream_env import UpstreamRobotEnv
+        env = UpstreamRobotEnv(cfg)
+    else:
+        env = RobotEnv(cfg)
     policy = GlimmerPolicy(cfg.policy, env.system_prompt)
-    print(f"[policy] {json.dumps(policy.summary())}")
+    policy_info = policy.summary()
+    print(f"[policy] {json.dumps(policy_info)}")
+    packages = {}
+    for name in ('torch', 'transformers', 'peft', 'bitsandbytes', 'accelerate',
+                 'inspect-robots-agent', 'inspect-robots-libero', 'llm-agent-memory', 'glimmer-ppo'):
+        try:
+            packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            packages[name] = None
+    try:
+        revision = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True,
+                                  text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        revision = None
+    run_info = {'git_revision': revision, 'python': platform.python_version(),
+                'packages': packages, 'cuda_runtime': torch.version.cuda,
+                'gpus': [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())],
+                'policy': policy_info}
+    (cfg.run_dir / 'run_info.json').write_text(json.dumps(run_info, indent=2))
     optimizer = torch.optim.AdamW(
         list(policy.trainable_parameters()), lr=cfg.ppo.learning_rate
     )
 
     first_update = 0
+    completed_episodes = 0
+    completed_decisions = 0
     if args.resume:
         path = checkpoint.latest(cfg.run_dir)
         if path is None:
-            print("[resume] no checkpoint found; starting fresh")
+            raise FileNotFoundError('No checkpoint found to resume')
         else:
             state = checkpoint.load(path, policy=policy, optimizer=optimizer)
             first_update = state.update
+            completed_episodes = int(state.metadata.get('total_episodes', 0))
+            completed_decisions = int(state.metadata.get('total_decisions', 0))
             print(f"[resume] {path} at update {first_update}")
 
     metrics_path = cfg.run_dir / "metrics.jsonl"
     decisions_log = (cfg.run_dir / "decisions.jsonl").open("a")
 
+    tracker = None
+    wandb = None
+    if args.wandb:
+        try:
+            import wandb
+        except ImportError as exc:
+            raise RuntimeError('Install wandb in the active environment to use --wandb') from exc
+        tracker = wandb.init(project=args.wandb_project, entity=args.wandb_entity,
+                             name=cfg.run_dir.name, config=cfg.to_dict(), job_type='ppo')
+        for scope in ('decision', 'episode', 'update'):
+            tracker.define_metric(f'{scope}/index')
+            tracker.define_metric(f'{scope}/*', step_metric=f'{scope}/index')
+        tracker.config.update({'runtime': run_info}, allow_val_change=True)
+
+    failed = True
     try:
         for update in range(first_update, cfg.ppo.total_updates):
-            buffer, rollout = collect(env, policy, cfg, decisions_log)
+            if args.episodes is not None and completed_episodes >= args.episodes:
+                break
+            remaining = None if args.episodes is None else args.episodes - completed_episodes
+            buffer, rollout = collect(env, policy, cfg, decisions_log, episode_limit=remaining,
+                                      tracker=tracker, episode_offset=completed_episodes,
+                                      decision_offset=completed_decisions)
+            completed_episodes += rollout['episodes']
+            completed_decisions += rollout['observed_decisions']
             stats = optimize(policy, optimizer, buffer, cfg, update)
 
-            row = {"update": update, **rollout, **stats}
+            row = {"update": update, "total_episodes": completed_episodes,
+                   "total_decisions": completed_decisions, **rollout, **stats}
             with metrics_path.open("a") as handle:
                 handle.write(json.dumps(row) + "\n")
+
+            if tracker:
+                tracker.log({'update/index': update + 1,
+                             **{f'update/{k}': v for k, v in row.items()
+                                if k != 'update' and isinstance(v, (int, float, bool))}})
 
             print(
                 f"[{update:04d}] reward={row['mean_reward']:+.3f} "
@@ -342,17 +471,40 @@ def main() -> None:
                 + ("  (value warmup)" if row["value_only"] else "")
             )
 
-            if (update + 1) % cfg.ppo.save_every == 0:
+            final_episode = args.episodes is not None and completed_episodes >= args.episodes
+            if (update + 1) % cfg.ppo.save_every == 0 or final_episode:
                 checkpoint.save(
                     cfg.run_dir / "checkpoints" / f"update_{update + 1:05d}",
                     policy=policy,
                     optimizer=optimizer,
                     update=update + 1,
-                    metadata={"reward_mode": cfg.reward.name, **rollout},
+                    metadata={"reward_mode": cfg.reward.name, **rollout,
+                              "total_episodes": completed_episodes,
+                              "total_decisions": completed_decisions},
                 )
+        failed = False
     finally:
         decisions_log.close()
         env.close()
+        if tracker:
+            try:
+                # Videos are finalized by the simulator when it closes.
+                for index, video in enumerate(sorted((cfg.run_dir / 'upstream_episodes').rglob('*.mp4')), 1):
+                    tracker.log({'playback/episode': index,
+                                 'playback/video': wandb.Video(str(video), format='mp4')})
+                artifact = wandb.Artifact(f'{cfg.run_dir.name}-logs', type='rollout-logs')
+                for filename in ('config.json', 'run_info.json', 'episodes.jsonl', 'decisions.jsonl', 'targets.jsonl', 'metrics.jsonl'):
+                    path = cfg.run_dir / filename
+                    if path.exists():
+                        artifact.add_file(str(path), name=filename)
+                for name in ('episode.jsonl', 'protocol.json', 'result.json'):
+                    for path in sorted((cfg.run_dir / 'upstream_episodes').rglob(name)):
+                        artifact.add_file(str(path), name=str(path.relative_to(cfg.run_dir)))
+                tracker.log_artifact(artifact)
+            except Exception as exc:
+                print(f'[wandb] Could not upload logs or video: {exc}', flush=True)
+            finally:
+                tracker.finish(exit_code=1 if failed else 0)
 
 
 if __name__ == "__main__":

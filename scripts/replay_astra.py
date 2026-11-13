@@ -86,6 +86,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     cfg = RunConfig()
     cfg.run_dir = args.out
+    cfg.task.controller = 'simplified'
     cfg.task.task_id = 0
     cfg.task.init_state_id = 0
     cfg.save()

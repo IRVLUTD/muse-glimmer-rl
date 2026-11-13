@@ -8,3 +8,7 @@ models/
 runs/
 data/
 .DS_Store
+.env
+.env.*
+/docs/muse-glimmer-rl-flow.svg
+/docs/muse-glimmer-rl-flow.png
