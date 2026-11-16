@@ -26,14 +26,21 @@ from PIL import Image
 
 from .config import PolicyConfig
 from .libero_env import Observation
+from .toolcall import parse_tool_call
+
+# Characters of an unparseable reply kept in the history. A cut-off
+# reply can be thousands of tokens of reasoning; re-reading all of it
+# on every later call would crowd out the observations.
+_INVALID_TAIL = 2000
 
 
 @dataclass
 class ActResult:
-    reply: str
+    reply: str                   # raw text, special tokens kept
     response_ids: torch.Tensor   # [R] on cpu
     logprobs: torch.Tensor       # [R] on cpu, under the behavior policy
     value: float
+    truncated: bool = False      # hit max_new_tokens before finishing
 
 
 def _first_device(module, fallback: torch.device) -> torch.device:
@@ -71,12 +78,17 @@ class GlimmerPolicy:
         cfg: PolicyConfig,
         system_prompt: str,
         device: str | None = None,
+        *,
+        tools: list | None = None,
     ):
         from peft import LoraConfig, get_peft_model
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         self.cfg = cfg
         self.system_prompt = system_prompt
+        # OpenAI-format tool schemas, given to the chat template as native
+        # tools (the LLM-LIBERO structure). None = plain-text calls.
+        self.tools = tools
 
         cuda = torch.cuda.is_available()
         self.device = torch.device(
@@ -111,7 +123,7 @@ class GlimmerPolicy:
 
         load_kwargs = dict(
             quantization_config=quant,
-            torch_dtype=dtype,
+            dtype=dtype,
             device_map=cfg.device_map if cuda else None,
         )
         if cfg.max_memory_gb and cuda:
@@ -132,6 +144,14 @@ class GlimmerPolicy:
         )
         if not cuda:
             base = base.to(self.device)
+
+        # Every token that legitimately ends a reply. A reply that reaches
+        # max_new_tokens without one of these was cut off.
+        self._eos_ids: set[int] = set()
+        for ids in (self.processor.tokenizer.eos_token_id,
+                    getattr(base.generation_config, "eos_token_id", None)):
+            if ids is not None:
+                self._eos_ids.update(ids if isinstance(ids, (list, tuple)) else [ids])
 
         # Where inputs go in, and where hidden states come out. With one
         # GPU these are the same; sharded they are not.
@@ -227,33 +247,92 @@ class GlimmerPolicy:
 
     # -- prompt ---------------------------------------------------------
 
-    def _build(self, observations: list[Observation], replies: list[str]):
-        """Chat: system, then obs/reply/obs/... ending on the newest obs.
+    def _plain(self, reply: str, tail: int | None = None) -> str:
+        """A raw reply as plain history text: special tokens dropped,
+        optionally only its last `tail` characters."""
+        tokenizer = self.processor.tokenizer
+        ids = tokenizer(reply, add_special_tokens=False)["input_ids"]
+        text = tokenizer.decode(ids, skip_special_tokens=True)
+        return text[-tail:] if tail else text
 
-        Only the last `image_history` observations keep their images;
-        older ones keep their text. Two 256x256 frames per observation
-        would blow the context budget by mid-episode otherwise.
+    def _messages(self, observations: list[Observation], replies: list[str]):
+        """The conversation, in the LLM-LIBERO agent's structure.
+
+            system     the protocol prompt
+            user       goal + first observation + labelled camera frames
+            assistant  one tool call            (reasoning is not kept)
+            tool       the tool result
+            user       "New observation." + labelled camera frames
+            ...
+
+        Frames older than `image_history` observations are replaced by
+        the upstream stub "[N camera frame(s) elided]". Returns the
+        messages and the images they reference, in order.
         """
         assert len(replies) == len(observations) - 1, "one reply between observations"
 
         keep_from = len(observations) - self.cfg.image_history
         images: list[Image.Image] = []
-        messages = [{"role": "system", "content": [
-            {"type": "text", "text": self.system_prompt}]}]
 
-        for i, obs in enumerate(observations):
-            content = [{"type": "text", "text": obs.text}]
-            if i >= keep_from:
-                for frame in obs.images:
-                    images.append(Image.fromarray(frame))
-                    content.append({"type": "image"})   # CHECK placeholder
-            messages.append({"role": "user", "content": content})
-            if i < len(replies):
-                messages.append({"role": "assistant", "content": [
-                    {"type": "text", "text": replies[i]}]})
+        def frames(i: int) -> list[dict]:
+            obs = observations[i]
+            if not obs.images:
+                return []
+            if i < keep_from:
+                return [{"type": "text",
+                         "text": f"[{len(obs.images)} camera frame(s) elided]"}]
+            parts = []
+            for k, frame in enumerate(obs.images):
+                if k < len(obs.cameras):
+                    parts.append({"type": "text", "text": f"camera {obs.cameras[k]!r}:"})
+                images.append(Image.fromarray(frame))
+                parts.append({"type": "image"})
+            return parts
 
+        first = observations[0]
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": self.system_prompt}]},
+            {"role": "user", "content": [{"type": "text", "text": first.text}] + frames(0)},
+        ]
+        for i, reply in enumerate(replies):
+            obs = observations[i + 1]
+            if self.tools is None:
+                # Simplified controller: calls are plain text.
+                messages.append({"role": "assistant",
+                                 "content": [{"type": "text", "text": self._plain(reply)}]})
+                messages.append({"role": "user",
+                                 "content": [{"type": "text", "text": obs.text}] + frames(i + 1)})
+                continue
+
+            # The env decided whether this reply counted; do not re-decide
+            # here, or a call found inside a cut-off reply would appear in
+            # the history although it never ran.
+            call = None if obs.invalid_reply else parse_tool_call(reply)
+            if call is None:
+                name = "invalid_reply"
+                messages.append({"role": "assistant",
+                                 "content": self._plain(reply, _INVALID_TAIL)})
+            else:
+                name, arguments = call
+                messages.append({"role": "assistant", "content": "", "tool_calls": [
+                    {"type": "function",
+                     "function": {"name": name, "arguments": arguments}}]})
+            messages.append({"role": "tool", "name": name, "content": obs.text})
+            shown = frames(i + 1)
+            if shown:
+                messages.append({"role": "user", "content":
+                                 [{"type": "text", "text": "New observation."}] + shown})
+        return messages, images
+
+    def _build(self, observations: list[Observation], replies: list[str]):
+        messages, images = self._messages(observations, replies)
+        kwargs = {}
+        if self.tools:
+            kwargs["tools"] = self.tools
+        if self.cfg.reasoning:
+            kwargs["reasoning_strength"] = self.cfg.reasoning
         text = self.processor.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=False
+            messages, add_generation_prompt=True, tokenize=False, **kwargs
         )
         # Inputs go to the FIRST shard, not self.device: under "auto" the
         # embedding layer may be on cuda:1 while cuda:0 holds nothing.
@@ -278,6 +357,7 @@ class GlimmerPolicy:
             top_p=self.cfg.top_p,
             top_k=0,
             max_new_tokens=self.cfg.max_new_tokens,
+            max_length=None,
             return_dict_in_generate=True,
             output_scores=True,
             use_cache=True,
@@ -288,29 +368,56 @@ class GlimmerPolicy:
         # so `scores` are raw logits and log_softmax gives the true
         # sampling log-probs. Change those three and this is silently
         # wrong -- the ratio in ppo.py stops meaning anything.
+        # One step at a time: stacking 4096 steps of a ~200k vocabulary
+        # would take several GB on top of the scores themselves.
         if len(out.scores):
-            stacked = torch.stack([s[0].float() for s in out.scores])
-            logprobs = torch.log_softmax(stacked, dim=-1).gather(
-                -1, response_ids.to(stacked.device).unsqueeze(-1)
-            ).squeeze(-1)
+            logprobs = torch.stack([
+                torch.log_softmax(step[0].float(), dim=-1)[token]
+                for step, token in zip(out.scores, response_ids.tolist())
+            ])
         else:
             logprobs = torch.zeros(0)
 
+        truncated = (
+            response_ids.numel() >= self.cfg.max_new_tokens
+            and int(response_ids[-1]) not in self._eos_ids
+        )
         value = self._value(inputs)
+        # Special tokens are kept: the model's tool-call markers are
+        # special tokens, and stripping them is what made the one
+        # complete call in the first smoke run unparseable.
         reply = self.processor.tokenizer.decode(
-            response_ids, skip_special_tokens=True
+            response_ids, skip_special_tokens=False
         )
         return ActResult(
             reply=reply,
             response_ids=response_ids.detach().cpu(),
             logprobs=logprobs.detach().cpu(),
             value=value,
+            truncated=truncated,
         )
+
+    def _forward(self, keep: int, **inputs):
+        """Forward pass that keeps only the last `keep` positions.
+
+        Returns (logits [keep, vocab], final hidden state of the first
+        kept position). Full-sequence logits over a ~200k vocabulary, and
+        output_hidden_states for every layer, each cost several GB on a
+        long history; neither is needed. `keep` must be >= 1.
+        """
+        captured = []
+        handle = self.model.get_output_embeddings().register_forward_pre_hook(
+            lambda _module, args: captured.append(args[0][0, 0].clone())
+        )
+        try:
+            out = self.model(**inputs, logits_to_keep=keep, use_cache=False)
+        finally:
+            handle.remove()
+        return out.logits[0], captured[0]
 
     @torch.no_grad()
     def _value(self, inputs) -> float:
-        out = self.model(**inputs, output_hidden_states=True, use_cache=False)
-        hidden = out.hidden_states[-1][0, -1]
+        _, hidden = self._forward(1, **inputs)
         return float(self.value_head(self._to_value(hidden)).squeeze())
 
     def _to_value(self, hidden: torch.Tensor) -> torch.Tensor:
@@ -337,7 +444,6 @@ class GlimmerPolicy:
         with ctx:
             inputs = self._build(observations, replies)
             prompt_ids = inputs["input_ids"]
-            prompt_len = prompt_ids.shape[1]
             response = response_ids.to(prompt_ids.device).unsqueeze(0)
 
             kwargs = dict(inputs)
@@ -345,18 +451,15 @@ class GlimmerPolicy:
             if "attention_mask" in kwargs:
                 kwargs["attention_mask"] = torch.ones_like(kwargs["input_ids"])
 
-            out = self.model(
-                **kwargs, output_hidden_states=True, use_cache=False
-            )
-            logits = out.logits[0].float()
-
-            # Predicting token t uses the logits at position t-1.
-            window = logits[prompt_len - 1 : -1]
+            # Kept positions: the last prompt token and every response
+            # token. Position k predicts response token k; the final
+            # position predicts past the reply and is dropped.
+            logits, hidden = self._forward(response.shape[1] + 1, **kwargs)
+            window = logits[:-1].float()
             token_logprobs = torch.log_softmax(window, dim=-1).gather(
                 -1, response[0].to(window.device).unsqueeze(-1)
             ).squeeze(-1)
 
-            value = self.value_head(
-                self._to_value(out.hidden_states[-1][0, prompt_len - 1])
-            ).squeeze()
+            # `hidden` is the last prompt token: the state being valued.
+            value = self.value_head(self._to_value(hidden)).squeeze()
             return token_logprobs, value

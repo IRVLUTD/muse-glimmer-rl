@@ -79,7 +79,7 @@ def set_seed(seed: int) -> None:
 
 
 def collect(env, policy, cfg, log, *, episode_limit=None, tracker=None,
-            episode_offset=0, decision_offset=0) -> tuple[list[Decision], dict]:
+            episode_offset=0, decision_offset=0, call_cap=None) -> tuple[list[Decision], dict]:
     """Collect at least decisions_per_update decisions.
 
     Collection continues past the target until the current episode ends,
@@ -130,7 +130,8 @@ def collect(env, policy, cfg, log, *, episode_limit=None, tracker=None,
 
         previous_state = env._prev
         try:
-            result = env.step(act.reply)
+            result = (env.step(act.reply, truncated=True) if act.truncated
+                      else env.step(act.reply))
         except WorkerCrashed as exc:
             # Infrastructure failure, not a policy failure. Drop every
             # decision from this episode: scoring them would teach the
@@ -149,6 +150,12 @@ def collect(env, policy, cfg, log, *, episode_limit=None, tracker=None,
             episode_decisions = 0
             episode_started = time.monotonic()
             continue
+
+        if call_cap and not result.done and episode_decisions + 1 >= call_cap:
+            # Smoke runs: stop the episode here without telling the model
+            # its budget is tiny. A 2-call budget in the prompt made it
+            # spend its replies arguing the task was impossible.
+            result.done, result.outcome = True, "call_cap"
 
         publish(cfg, env, observations, replies + [act.reply],
                 phase="decision complete", result=result, kl=kl, previous_state=previous_state)
@@ -179,6 +186,7 @@ def collect(env, policy, cfg, log, *, episode_limit=None, tracker=None,
                     "episode": episode_offset + episodes + 1,
                     "decision": episode_decisions,
                     "response_tokens": int(act.response_ids.numel()),
+                    "truncated": bool(act.truncated),
                     "reward": result.reward,
                     "kl": kl,
                     "training_reward": result.reward - kl,
@@ -285,6 +293,9 @@ def _optimize_training_mode(policy, optimizer, buffer, cfg, update_index) -> dic
 
     totals = {"policy_loss": 0.0, "value_loss": 0.0, "clipfrac": 0.0, "approx_kl": 0.0}
     steps = 0
+    head = getattr(policy, "value_head", None)
+    head_ids = {id(p) for p in head.parameters()} if head is not None else set()
+    squared = {True: 0.0, False: 0.0}
     checked_training_mode = False
 
     for _ in range(cfg.ppo.epochs_per_update):
@@ -324,21 +335,31 @@ def _optimize_training_mode(policy, optimizer, buffer, cfg, update_index) -> dic
                 loss = ploss + cfg.ppo.value_loss_weight * vloss
                 (loss / len(batch)).backward()
 
-                totals["policy_loss"] += float(ploss)
-                totals["value_loss"] += float(vloss)
+                totals["policy_loss"] += float(ploss.detach())
+                totals["value_loss"] += float(vloss.detach())
                 totals["clipfrac"] += pstats["clipfrac"]
                 totals["approx_kl"] += pstats["approx_kl"]
                 steps += 1
 
+            # Pre-clip norm, split by parameter group. One clip covers
+            # both, so if the value head dominates it shrinks the policy
+            # update with it -- this is how to tell.
+            params = list(policy.trainable_parameters())
+            squared = {True: 0.0, False: 0.0}
+            for param in params:
+                if param.grad is not None:
+                    squared[id(param) in head_ids] += float(
+                        param.grad.detach().float().pow(2).sum())
             grad_norm = torch.nn.utils.clip_grad_norm_(
-                list(policy.trainable_parameters()), cfg.ppo.max_grad_norm,
-                error_if_nonfinite=True,
+                params, cfg.ppo.max_grad_norm, error_if_nonfinite=True,
             )
             optimizer.step()
 
     for key in totals:
         totals[key] /= max(1, steps)
     totals["grad_norm"] = float(grad_norm)
+    totals["grad_norm_lora"] = squared[False] ** 0.5
+    totals["grad_norm_value_head"] = squared[True] ** 0.5
     totals["value_only"] = value_only
     return totals
 
@@ -356,6 +377,9 @@ def main() -> None:
     parser.add_argument("--episodes", type=int, default=None,
                         help="stop after this many completed episodes (including resumed episodes)")
     parser.add_argument("--save-every", type=int, default=None)
+    parser.add_argument("--call-cap", type=int, default=None,
+                        help="smoke runs: end each episode after this many calls, "
+                             "while the model is still told the real budget")
     parser.add_argument("--wandb", action="store_true", help="log to Weights & Biases")
     parser.add_argument("--wandb-project", default="muse-glimmer-rl")
     parser.add_argument("--wandb-entity", default=None)
@@ -394,7 +418,8 @@ def main() -> None:
         env = UpstreamRobotEnv(cfg)
     else:
         env = RobotEnv(cfg)
-    policy = GlimmerPolicy(cfg.policy, env.system_prompt)
+    policy = GlimmerPolicy(cfg.policy, env.system_prompt,
+                           tools=getattr(env, "tools", None))
     policy_info = policy.summary()
     print(f"[policy] {json.dumps(policy_info)}")
     packages = {}
@@ -457,7 +482,8 @@ def main() -> None:
             remaining = None if args.episodes is None else args.episodes - completed_episodes
             buffer, rollout = collect(env, policy, cfg, decisions_log, episode_limit=remaining,
                                       tracker=tracker, episode_offset=completed_episodes,
-                                      decision_offset=completed_decisions)
+                                      decision_offset=completed_decisions,
+                                      call_cap=args.call_cap)
             completed_episodes += rollout['episodes']
             completed_decisions += rollout['observed_decisions']
             stats = optimize(policy, optimizer, buffer, cfg, update)
@@ -477,6 +503,7 @@ def main() -> None:
                 f"ep={row['episodes']} succ={row['successes']} "
                 f"kl={row['approx_kl']:.4f} clip={row['clipfrac']:.3f} "
                 f"gn={row['grad_norm']:.2f}"
+                f" (lora {row['grad_norm_lora']:.2f}, head {row['grad_norm_value_head']:.2f})"
                 + (
                     f" crashed={row['crashed_episodes']}"
                     if row["crashed_episodes"]

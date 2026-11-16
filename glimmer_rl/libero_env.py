@@ -60,6 +60,8 @@ class Observation:
 
     text: str
     images: list = field(default_factory=list)
+    cameras: list = field(default_factory=list)   # one name per image
+    invalid_reply: bool = False   # the reply that led here was rejected
     hand_position: np.ndarray | None = None
 
 
@@ -121,8 +123,11 @@ class RobotEnv:
         self._sim_steps = packet["sim_steps"]
         return self._observation(packet)
 
-    def step(self, reply: str) -> StepResult:
-        call: ToolCall = parse(reply)
+    def step(self, reply: str, truncated: bool = False) -> StepResult:
+        call: ToolCall = (
+            Invalid("reply hit the token limit before a tool call", reply[-400:])
+            if truncated else parse(reply)
+        )
         self._calls += 1
 
         invalid = isinstance(call, Invalid)

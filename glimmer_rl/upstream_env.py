@@ -6,7 +6,6 @@ The latter supplies the original LIBERO worker with reward-state probes.
 from __future__ import annotations
 
 import io
-import json
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +13,7 @@ from PIL import Image
 
 from .libero_env import Observation, StepResult
 from .reward import PhysicalState, step_reward
+from .toolcall import parse_tool_call
 
 
 def state_from_progress(progress, *, success, lift_threshold):
@@ -39,7 +39,6 @@ class UpstreamRobotEnv:
         from llm_agent_memory.episode import Episode
         from llm_agent_memory.protocol import system_prompt
         from glimmer_ppo.sim.paper_embodiment import RewardLiberoEmbodiment
-        from glimmer_ppo.toolcall import parse_tool_call
 
         if cfg.task.benchmark != 'libero_10':
             raise ValueError('The upstream LLM-LIBERO adapter supports libero_10 only')
@@ -56,11 +55,11 @@ class UpstreamRobotEnv:
                 if p.is_dir() and p.name.removeprefix('episode_').isdigit()]
         self._episode_index = max(used, default=-1) + 1
         self._new_episode()
-        self.system_prompt = (system_prompt(cfg.task.task_id, cfg.task.max_calls)
-            + '\n\nAvailable tools (JSON schemas):\n' + json.dumps(self.episode.tool_schemas())
-            + '\nRespond with exactly one JSON tool call: '
-              '{"name":"move_to","arguments":{"targets":{"x":0.1},"note":"..."}}. '
-              'Use the same JSON form for done or give_up, with their required arguments.')
+        # The paper's exact system prompt. The tool schemas go to the chat
+        # template as native tools (policy.py), as they went to the API in
+        # LLM-LIBERO, instead of being pasted into the prompt as text.
+        self.system_prompt = system_prompt(cfg.task.task_id, cfg.task.max_calls)
+        self.tools = self.episode.tool_schemas()
 
     def _new_episode(self):
         def factory(task_id, run_dir):
@@ -81,7 +80,8 @@ class UpstreamRobotEnv:
     def _observation(reply):
         frames = [np.asarray(Image.open(io.BytesIO(frame.png)).convert('RGB')).copy()
                   for frame in reply.frames]
-        return Observation(text=reply.text, images=frames)
+        return Observation(text=reply.text, images=frames,
+                           cameras=[frame.camera for frame in reply.frames])
 
     def reset(self, start=None):
         if start is not None and (start.sim_state is not None or start.init_state != self.cfg.task.init_state_id
@@ -96,21 +96,34 @@ class UpstreamRobotEnv:
         self._last_invalid = False
         return self._observation(reply)
 
-    def step(self, text):
-        parsed = self._parse(text)
+    def step(self, text, truncated=False):
+        # A reply cut off at the token limit never executes, even if a
+        # complete call appears somewhere in its reasoning.
+        parsed = None if truncated else self._parse(text)
         name, arguments = parsed if parsed else ('invalid_reply', {})
         reply = self.episode.call(name, arguments)
         invalid = reply.text.startswith('error:')
+        if parsed is None:
+            # Episode reports "unknown tool 'invalid_reply'", which made
+            # the model unsure whether it had moved. Say what happened.
+            why = ('your reply hit the length limit before a tool call'
+                   if truncated else 'your reply contained no complete tool call')
+            rest = reply.text.partition('\n')[2]
+            reply = type(reply)(f'error: {why}. The robot did not move. Think briefly, '
+                                'then respond with exactly one tool call.'
+                                + ('\n' + rest if rest else ''), reply.frames, reply.over)
         curr = state_from_progress(self.robot.progress, success=self.episode.success,
                                    lift_threshold=self.cfg.reward.lift_threshold_m)
         reward = step_reward(self._prev, curr, self.cfg.reward, invalid=invalid,
                              repeated_invalid=invalid and self._last_invalid)
         self._last_invalid = invalid
         self._prev = curr
-        return StepResult(obs=self._observation(reply), reward=reward.total, parts=reward.parts,
+        obs = self._observation(reply)
+        obs.invalid_reply = parsed is None
+        return StepResult(obs=obs, reward=reward.total, parts=reward.parts,
                           done=self.episode.over, success=self.episode.success,
                           outcome=self.episode.outcome,
-                          info={'call': name, 'arguments': arguments,
+                          info={'call': name, 'arguments': arguments, 'truncated': bool(truncated),
                                 'invalid_reason': reply.text if invalid else None,
                                 'n_satisfied': curr.n_satisfied, 'holding': curr.holding_target,
                                 'reach_m': curr.reach_distance_m, 'carry_m': curr.carry_distance_m,

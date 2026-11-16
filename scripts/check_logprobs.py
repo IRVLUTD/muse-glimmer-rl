@@ -54,7 +54,8 @@ def main():
         from glimmer_rl.libero_env import RobotEnv
         env = RobotEnv(cfg)
     try:
-        policy = GlimmerPolicy(cfg.policy, env.system_prompt)
+        policy = GlimmerPolicy(cfg.policy, env.system_prompt,
+                               tools=getattr(env, 'tools', None))
         obs = env.reset()
         inputs = policy._build([obs], [])
         prompt_len = inputs['input_ids'].shape[1]

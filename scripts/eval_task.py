@@ -67,7 +67,8 @@ def main() -> None:
         env = UpstreamRobotEnv(cfg)
     else:
         env = RobotEnv(cfg)
-    policy = GlimmerPolicy(cfg.policy, env.system_prompt)
+    policy = GlimmerPolicy(cfg.policy, env.system_prompt,
+                           tools=getattr(env, "tools", None))
     print(f"[policy] {json.dumps(policy.summary())}")
 
     label = "base"
@@ -101,7 +102,8 @@ def main() -> None:
                         flush=True,
                     )
                     previous_state = env._prev
-                    result = env.step(act.reply)
+                    result = (env.step(act.reply, truncated=True) if act.truncated
+                              else env.step(act.reply))
                     publish(
                         cfg,
                         env,

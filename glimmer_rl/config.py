@@ -125,7 +125,12 @@ class PolicyConfig:
     # Sampling parameters for the policy
     temperature: float = 1.0
     top_p: float = 1.0
-    max_new_tokens: int = 512
+    # Thinking plus one tool call. At 1024 the model was cut off before
+    # the call in 3 of 4 smoke-run replies.
+    max_new_tokens: int = 4096
+    # Chat-template reasoning level (low / medium / high). None leaves
+    # the template default.
+    reasoning: str | None = "high"
 
     image_history: int = 2  # observations whose images stay in prompt
 
