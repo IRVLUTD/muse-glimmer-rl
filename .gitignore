@@ -4,11 +4,17 @@ __pycache__/
 *.egg-info/
 third_party/
 models/
+!glimmer_rl/pear/models/
+!glimmer_rl/pear/models/**
+3rdparty/*/src/
+build/
+dist/
 .hf/
 runs/
 data/
 .DS_Store
 .env
 .env.*
+.git-offloaded-backup/
 /docs/muse-glimmer-rl-flow.svg
 /docs/muse-glimmer-rl-flow.png

@@ -1,0 +1,23 @@
+# @package _global_
+# Generic model execution: Qwen's fused kernels and MTP are architecture-specific.
+data:
+  pixel_dtype: null
+actor_rollout_ref:
+  model:
+    use_fused_kernels: false
+    use_liger: false
+    use_remove_padding: false
+    enable_gradient_checkpointing: true
+    override_config:
+      attn_implementation: sdpa
+  actor:
+    fsdp_config:
+      kernels: null
+      use_gpu_backend: false
+      ulysses_sequence_parallel_size: 1
+      optimizer_offload: true
+  rollout:
+    kernels: null
+    fp32_modules: []
+    multi_turn:
+      format: muse_glimmer
