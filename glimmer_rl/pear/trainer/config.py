@@ -15,9 +15,14 @@ class PearFSDPEngineConfig(FSDPEngineConfig):
     kernels: str | None = None
     # whether the kernels install the backend of the machine's GPU generation, beside what they install on any GPU
     use_gpu_backend: bool = False
+    # The original chunked AdamW update without a model-family kernel backend.
+    stream_optimizer_states: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
+
+        if self.stream_optimizer_states and not self.optimizer_offload_step:
+            raise ValueError("stream_optimizer_states requires optimizer_offload_step=true")
 
         if self.use_gpu_backend and not self.kernels:
             raise ValueError(
@@ -30,7 +35,7 @@ class PearFSDPEngineConfig(FSDPEngineConfig):
                 "whose stream it is."
             )
         # importing this class registered PEAR's engine; another device or vendor key may still win the lookup
-        if self.kernels:
+        if self.kernels or self.stream_optimizer_states:
             PearFSDPEngine.require_registered(self.strategy)
 
 

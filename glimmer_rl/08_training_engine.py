@@ -64,8 +64,12 @@ class PearFSDPEngine(FSDPEngineWithLMHead):
     def _build_model_optimizer(self) -> None:
         super()._build_model_optimizer()
 
-        # with the GPU backend, optimizer_offload_step streams the states through the device in chunks
-        if self.use_gpu_backend and self.engine_config.optimizer_offload_step:
+        # Chunked AdamW operates on parameter shards and does not need Qwen's
+        # forward kernels. Keep generic-model streaming explicitly opt-in.
+        stream_states = self.use_gpu_backend or getattr(self.engine_config, "stream_optimizer_states", False)
+        if stream_states and self.engine_config.optimizer_offload_step:
+            if not isinstance(self.optimizer, torch.optim.AdamW):
+                raise TypeError("streamed optimizer states require ordinary torch.optim.AdamW")
             self.streamed_adamw = StreamedAdamW(self.optimizer)
 
     def _build_module(self) -> torch.nn.Module:

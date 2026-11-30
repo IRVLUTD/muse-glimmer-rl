@@ -58,6 +58,9 @@ def build_command(args):
         f"+ray_kwargs.ray_init.runtime_env.env_vars.LIBERO_CONFIG_PATH={json.dumps(work + '/envs/libero/etc/libero')}",
         f"+ray_kwargs.ray_init.runtime_env.env_vars.LIBERO_MESA_DIR={json.dumps(work + '/envs/mesa')}",
     ]
+    if args.stream_optimizer:
+        overrides += ["actor_rollout_ref.actor.fsdp_config.stream_optimizer_states=true",
+                      "actor_rollout_ref.actor.fsdp_config.optimizer_offload_step=true"]
     return [sys.executable, "-m", "pear.trainer.main", *overrides, *args.overrides]
 
 
@@ -78,6 +81,7 @@ def main():
     ap.add_argument("--response-tokens", type=int, default=8192)
     ap.add_argument("--dtype", choices=["bfloat16", "float32"], default="bfloat16")
     ap.add_argument("--wandb", action="store_true")
+    ap.add_argument("--stream-optimizer", action="store_true", help="Opt into CPU-state chunked AdamW after its GPU parity test passes")
     ap.add_argument("--execute", action="store_true")
     ap.add_argument("--compose-only", action="store_true", help="Resolve the real Hydra configuration without starting Ray or loading weights")
     ap.add_argument("overrides", nargs="*", help="Additional Hydra overrides")

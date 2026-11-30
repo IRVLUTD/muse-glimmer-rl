@@ -38,11 +38,15 @@ def main():
     except Exception as exc:
         errors.append(f"PyTorch check failed: {exc}")
     try:
-        from transformers import AutoConfig, AutoProcessor
+        from transformers import AutoConfig, AutoProcessor, AutoModelForImageTextToText
         cfg = AutoConfig.from_pretrained(str(model), local_files_only=True)
         processor = AutoProcessor.from_pretrained(str(model), local_files_only=True)
         print("Transformers config:", type(cfg).__name__)
         print("processor:", type(processor).__name__)
+        model_class = AutoModelForImageTextToText._model_mapping[type(cfg)]
+        print("Transformers model class:", model_class.__name__)
+        print("candidate FSDP block classes:", getattr(model_class, "_no_split_modules", None))
+        print("Actual FSDP wrapping must still be verified during trainer initialization.")
     except Exception as exc:
         errors.append(f"Transformers check failed: {type(exc).__name__}: {exc}")
     try:
