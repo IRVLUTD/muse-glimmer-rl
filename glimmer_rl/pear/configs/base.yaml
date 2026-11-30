@@ -72,6 +72,10 @@ actor_rollout_ref:
     free_cache_engine: false
     custom:
       node_label: rollout  # the Ray resource of the machines the replicas go to (scripts/start_ray_node.sh)
+      # The server always reads this block. Local pilots use vLLM's own KV
+      # cache; the authors' large CPU LMCache tier is an explicit recipe opt-in.
+      lmcache:
+        enable: false
     engine_kwargs:
       vllm:
         disable_log_stats: false

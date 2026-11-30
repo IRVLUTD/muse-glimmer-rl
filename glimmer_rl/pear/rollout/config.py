@@ -22,6 +22,7 @@ class PearRolloutConfig(RolloutConfig):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        self.validate_lmcache_config(self.custom)
 
         if self.kernels and self.name != self.VLLM_NAME:
             raise ValueError("rollout.kernels extends vLLM's replicas: it requires rollout.name=vllm.")
@@ -41,3 +42,11 @@ class PearRolloutConfig(RolloutConfig):
                 "rollout.checkpoint_engine.backend=nccl requires rollout.checkpoint_engine.custom_backend_module="
                 f"{self.NCCL_BACKEND_MODULE}: the module registers PEAR's NCCL engine under that name."
             )
+
+    @staticmethod
+    def validate_lmcache_config(custom) -> None:
+        lmcache = custom.get("lmcache")
+        if lmcache is None or "enable" not in lmcache or not isinstance(lmcache["enable"], bool):
+            raise ValueError("rollout.custom.lmcache must explicitly set enable: true or false")
+        if lmcache["enable"] and (not lmcache.get("log_dir") or int(lmcache.get("l1_size_gb", 0)) <= 0):
+            raise ValueError("enabled rollout.custom.lmcache requires log_dir and positive l1_size_gb")

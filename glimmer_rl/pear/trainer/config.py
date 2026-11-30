@@ -52,6 +52,9 @@ class RunConfig:
 
     def prepare(self) -> None:
         """Sets what follows from the run's sizes and resolves the workers' environment."""
+        from pear.rollout.config import PearRolloutConfig
+        # Catch a missing recipe block before Ray starts loading either model pool.
+        PearRolloutConfig.validate_lmcache_config(self.config.actor_rollout_ref.rollout.custom)
         self._set_sizes()
 
         # verl merges the workers' environment into its own outside this config, where a value that interpolates one of
