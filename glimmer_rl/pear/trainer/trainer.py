@@ -138,6 +138,10 @@ class PearTrainer(SessionCapMixin, PPOTrainerSeparateAsync):
         # restored in-flight prompt groups the refill sends first, under the session cap
         self._reissue_queue: list[RestoredGroup] = []
         self._weight_reader = None
+        self._episode_reader = None
+        if "wandb" in config.trainer.logger:
+            from pear.trainer.episode_metrics import EpisodeMetricReader
+            self._episode_reader = EpisodeMetricReader(Path(config.run_dir) / "sim")
         if config.actor_rollout_ref.actor.fsdp_config.get("weight_space_logging", False):
             from pear.trainer.weight_metrics import WeightMetricReader
             self._weight_reader = WeightMetricReader(Path(config.run_dir) / "weight-space")
@@ -151,12 +155,23 @@ class PearTrainer(SessionCapMixin, PPOTrainerSeparateAsync):
                                    "the local pilot requires a shared run_dir and PEAR's training engine")
             metrics.update(observed)
             metrics.update(self._weight_reader.inventory_metrics())
+        if self._episode_reader is not None:
+            metrics.update(self._episode_reader.read_metrics())
         return batch
 
     def finish_weight_space_logging(self):
         if self._weight_reader is not None and "wandb" in self.config.trainer.logger:
             from pear.trainer.weight_metrics import log_artifact
             log_artifact(self._weight_reader.directory)
+        if self._episode_reader is not None:
+            # Cleanup can finish/cancel rollouts after the final actor update.
+            # Avoid a second W&B history step; include these in the summary.
+            from pear.trainer.episode_metrics import log_trace_artifact
+            import wandb
+            remaining = self._episode_reader.read_metrics()
+            if wandb.run is not None and remaining:
+                wandb.run.summary.update({f"final/{key}": value for key, value in remaining.items()})
+            log_trace_artifact(self.config.run_dir)
 
     def _setup(self) -> None:
         # next to hybrid replicas the standalone ranks follow theirs, which the training worker group sets

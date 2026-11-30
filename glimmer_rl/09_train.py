@@ -85,7 +85,8 @@ def build_command(args):
     # PEAR's unmodified turn records include text/reasoning/tool actions under
     # sim/. veRL also dumps the completed training batch beside them.
     if family == "qwen-lora":
-        overrides += [f"trainer.rollout_data_dir={json.dumps(run + '/rollouts')}"]
+        overrides += [f"trainer.rollout_data_dir={json.dumps(run + '/rollouts')}",
+                      '++ray_kwargs.ray_init.runtime_env.env_vars.PEAR_LOG_TURNS="1"']
     return [sys.executable, "-m", "pear.trainer.main", *overrides, *args.overrides]
 
 

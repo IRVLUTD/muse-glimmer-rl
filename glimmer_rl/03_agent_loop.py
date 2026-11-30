@@ -91,6 +91,11 @@ class PearAgentLoop(ToolAgentLoop):
             "step": int(kwargs["global_steps"]),
         }
         logger.warning("EPISODE_END %s", record)
+        try:
+            from pear.trainer.episode_metrics import append_episode
+            append_episode(self.episode, record)
+        except Exception as exc:
+            logger.warning("episode log failed: %r", exc)
         ProgressTracker.report_trajectory(record)
 
         return output
@@ -164,6 +169,11 @@ class PearAgentLoop(ToolAgentLoop):
                 return AgentState.TERMINATED
 
         self.episode.update(result)
+        try:
+            from pear.trainer.episode_metrics import append_rewards
+            append_rewards(self.episode, action, result)
+        except Exception as exc:
+            logger.warning("reward log failed: %r", exc)
 
         if self.episode.done:
             self.end_reason = EndReason.ENV

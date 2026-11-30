@@ -22,7 +22,7 @@ case "${1:-}" in
     bash 3rdparty/verl/scripts/checkout_verl.sh --check
     # Header inspection, small CPU tests and Hydra composition load no checkpoint or GPU model.
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/14_lora_budget.py "$PILOT_MODEL" --json-out "$PILOT_RUN/lora-budget.json"
-    for pattern in test_muse_launch.py 'test_weight*.py' test_lora_budget.py test_memory_budget.py; do
+    for pattern in test_muse_launch.py 'test_weight*.py' test_episode_metrics.py test_lora_budget.py test_memory_budget.py; do
       CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" -m unittest discover -s tests -p "$pattern" -v
     done
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/13_qwen_lora.py "${PILOT_ARGS[@]}" --compose-only > "$PILOT_RUN/config-check.log" 2>&1
