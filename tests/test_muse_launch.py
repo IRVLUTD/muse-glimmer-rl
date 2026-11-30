@@ -47,6 +47,14 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ordinary AdamW"):
             launch.build_command(self.args(family="qwen-lora", stream_optimizer=True))
 
+    def test_eight_trajectory_group_fits_the_async_session_cap(self):
+        command = launch.build_command(self.args(family="qwen-lora", group_size=8, batch_groups=1))
+        self.assertIn("run_sizes.sessions_per_replica=8", command)
+        self.assertIn("run_sizes.seqs_per_session=1", command)
+        # Two replicas can split the group, without increasing per-engine slots.
+        command = launch.build_command(self.args(family="qwen-lora", group_size=8, rollout_gpus=4))
+        self.assertIn("run_sizes.sessions_per_replica=4", command)
+
     def test_numbered_sources_are_the_runtime_sources(self):
         pairs = {"pear/trainer/main.py": "06_trainer_main.py", "pear/trainer/runner.py": "07_training_runner.py",
                  "pear/trainer/engine.py": "08_training_engine.py", "pear/agent_loop/agent_loop.py": "03_agent_loop.py",

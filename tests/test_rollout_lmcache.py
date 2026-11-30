@@ -18,6 +18,35 @@ def load_class(path, name, namespace):
 
 
 class LMCacheTests(unittest.TestCase):
+    def test_local_rollout_budget_exceeds_tp2_weight_storage(self):
+        import yaml
+        profile = yaml.safe_load((ROOT / 'pear/models/qwen_lora_ada/config.yaml').read_text())
+        rollout = profile['actor_rollout_ref']['rollout']
+        # Reported checkpoint budget: 51.75 GiB BF16, TP2 on 48 GiB devices.
+        for key in ('gpu_memory_utilization', 'standalone_gpu_memory_utilization'):
+            self.assertGreater(48 * rollout[key], 51.75 / 2)
+            self.assertLess(rollout[key], 1)
+
+    def test_runtime_sizes_reject_a_group_that_cannot_be_dispatched(self):
+        run_config = load_class(ROOT / 'pear/trainer/config.py', 'RunConfig', {})
+        cfg = SimpleNamespace(
+            run_sizes=SimpleNamespace(sessions_per_replica=4, seqs_per_session=1, seqs_per_agent_worker=8),
+            actor_rollout_ref=SimpleNamespace(rollout=SimpleNamespace(
+                nnodes=1, n_gpus_per_node=2, tensor_model_parallel_size=2, n=8,
+                agent=SimpleNamespace(num_workers=0))),
+            trainer=SimpleNamespace(v1=SimpleNamespace(sampler=SimpleNamespace(max_inflight_sessions=None))))
+        with self.assertRaisesRegex(ValueError, 'whole GRPO group'):
+            run_config(cfg)._set_sizes()
+        cfg.run_sizes.sessions_per_replica = 8
+        run_config(cfg)._set_sizes()
+        self.assertEqual(cfg.trainer.v1.sampler.max_inflight_sessions, 8)
+        self.assertEqual(cfg.actor_rollout_ref.rollout.max_num_seqs, 8)
+        self.assertEqual(cfg.actor_rollout_ref.rollout.agent.num_workers, 1)
+        cfg.actor_rollout_ref.rollout.n = 2
+        cfg.run_sizes.sessions_per_replica = 4
+        run_config(cfg)._set_sizes()
+        self.assertEqual(cfg.actor_rollout_ref.rollout.agent.num_workers, 1)
+
     def config_class(self):
         @dataclass
         class Base:

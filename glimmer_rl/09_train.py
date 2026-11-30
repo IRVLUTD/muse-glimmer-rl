@@ -26,6 +26,10 @@ def build_command(args):
         raise ValueError("updates and token budgets must be positive")
     model, run, work = (str(p.expanduser().resolve()) for p in (args.model, args.run_dir, args.work_dir))
     family = getattr(args, "family", "muse")
+    replicas = args.rollout_nodes * args.rollout_gpus // args.tp
+    # The async refill admits whole GRPO groups, so its global session cap
+    # must accommodate at least rollout.n trajectories.
+    sessions_per_replica = max(4, (args.group_size + replicas - 1) // replicas)
     if family == "qwen-lora":
         data = str(ROOT / "pear/envs/libero/configs/libero_gso_all.json")
         validation = str(ROOT / "pear/envs/libero/configs/libero_goal_val.json")
@@ -58,7 +62,7 @@ def build_command(args):
         f"trainer.default_local_dir={json.dumps(run + '/checkpoints')}",
         "trainer.project_name=muse-glimmer-rl", f"trainer.experiment_name={json.dumps(Path(run).name)}",
         'trainer.logger=[console,file,tensorboard' + (',wandb]' if args.wandb else ']'),
-        "run_sizes.sessions_per_replica=4", "algorithm.filter_groups.max_num_gen_batches=4",
+        f"run_sizes.sessions_per_replica={sessions_per_replica}", "algorithm.filter_groups.max_num_gen_batches=4",
         "transfer_queue.backend.SimpleStorage.num_data_storage_units=2",
         f"actor_rollout_ref.rollout.multi_turn.tool_config_path={json.dumps(str(ROOT / 'pear/envs/libero/configs/tool_config.yaml'))}",
         f"+ray_kwargs.ray_init.runtime_env.env_vars.VERL_USE_EXTERNAL_MODULES={json.dumps(module)}",
@@ -86,6 +90,7 @@ def build_command(args):
     # sim/. veRL also dumps the completed training batch beside them.
     if family == "qwen-lora":
         overrides += [f"trainer.rollout_data_dir={json.dumps(run + '/rollouts')}",
+                      "run_sizes.seqs_per_session=1",
                       '++ray_kwargs.ray_init.runtime_env.env_vars.PEAR_LOG_TURNS="1"']
     return [sys.executable, "-m", "pear.trainer.main", *overrides, *args.overrides]
 

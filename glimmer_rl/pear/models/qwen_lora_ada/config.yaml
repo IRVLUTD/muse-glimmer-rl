@@ -29,6 +29,10 @@ actor_rollout_ref:
       optimizer_offload_step: false
       stream_optimizer_states: false
   rollout:
+    # These are dedicated rollout GPUs. veRL's 0.5 default leaves less
+    # memory than the TP2 base weights alone require on a 48 GiB card.
+    gpu_memory_utilization: 0.85
+    standalone_gpu_memory_utilization: 0.85
     kernels: null
     fp32_modules: [A_log]
     multi_turn:

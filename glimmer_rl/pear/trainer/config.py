@@ -71,6 +71,12 @@ class RunConfig:
         rollout = self.config.actor_rollout_ref.rollout
         replica_n = rollout.nnodes * rollout.n_gpus_per_node // rollout.tensor_model_parallel_size
 
+        if min(replica_n, sizes.sessions_per_replica, sizes.seqs_per_session, sizes.seqs_per_agent_worker) < 1:
+            raise ValueError("rollout replica and run_sizes counts must be positive")
+        if replica_n * sizes.sessions_per_replica < rollout.n:
+            raise ValueError("run_sizes must allow at least one whole GRPO group: "
+                             "replicas * sessions_per_replica must be >= rollout.n")
+
         rollout.max_num_seqs = sizes.seqs_per_session * sizes.sessions_per_replica
-        rollout.agent.num_workers = replica_n * rollout.max_num_seqs // sizes.seqs_per_agent_worker
+        rollout.agent.num_workers = (replica_n * rollout.max_num_seqs + sizes.seqs_per_agent_worker - 1) // sizes.seqs_per_agent_worker
         self.config.trainer.v1.sampler.max_inflight_sessions = replica_n * sizes.sessions_per_replica
