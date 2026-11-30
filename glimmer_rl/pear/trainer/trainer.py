@@ -2,6 +2,7 @@ import pkgutil
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import transfer_queue as tq
@@ -136,6 +137,26 @@ class PearTrainer(SessionCapMixin, PPOTrainerSeparateAsync):
         super().__init__(config)
         # restored in-flight prompt groups the refill sends first, under the session cap
         self._reissue_queue: list[RestoredGroup] = []
+        self._weight_reader = None
+        if config.actor_rollout_ref.actor.fsdp_config.get("weight_space_logging", False):
+            from pear.trainer.weight_metrics import WeightMetricReader
+            self._weight_reader = WeightMetricReader(Path(config.run_dir) / "weight-space")
+
+    def _update_actor(self, batch, metrics):
+        batch = super()._update_actor(batch, metrics)
+        if self._weight_reader is not None:
+            observed = self._weight_reader.read_metrics()
+            if not observed:
+                raise RuntimeError("weight-space logging enabled but no worker update records were written; "
+                                   "the local pilot requires a shared run_dir and PEAR's training engine")
+            metrics.update(observed)
+            metrics.update(self._weight_reader.inventory_metrics())
+        return batch
+
+    def finish_weight_space_logging(self):
+        if self._weight_reader is not None and "wandb" in self.config.trainer.logger:
+            from pear.trainer.weight_metrics import log_artifact
+            log_artifact(self._weight_reader.directory)
 
     def _setup(self) -> None:
         # next to hybrid replicas the standalone ranks follow theirs, which the training worker group sets

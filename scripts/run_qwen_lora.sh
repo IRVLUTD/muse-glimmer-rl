@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Single-node Qwen pilot. Run check first; keep ray and train in separate tmux windows.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+export WORK_DIR=${WORK_DIR:-/data3/may/pear-work}
+export TMPDIR=${TMPDIR:-/data3/may/pear-tmp}
+export HF_HUB_CACHE=${HF_HUB_CACHE:-/data3/may/pear-hf-cache}
+export UV_CACHE_DIR=${UV_CACHE_DIR:-/data3/may/pear-uv-cache}
+export WANDB_BASE_URL=${WANDB_BASE_URL:-https://api.forge.coreweave.com}
+export WANDB_ENTITY=${WANDB_ENTITY:-maylynn-the-university-of-texas-at-dallas}
+export WANDB_MODE=${WANDB_MODE:-online}
+PILOT_PYTHON="$WORK_DIR/envs/verl/bin/python"
+PILOT_MODEL=${PILOT_MODEL:-$WORK_DIR/models/Qwen3.8-27B}
+PILOT_RUN=${PILOT_RUN:-runs/qwen-lora-01}
+mkdir -p "$TMPDIR" "$HF_HUB_CACHE" "$UV_CACHE_DIR" "$PILOT_RUN"
+PILOT_ARGS=(--model "$PILOT_MODEL" --work-dir "$WORK_DIR" --run-dir "$PILOT_RUN"
+            --trainer-gpus 2 --rollout-gpus 2 --wandb-base-url "$WANDB_BASE_URL" --wandb-entity "$WANDB_ENTITY")
+case "${1:-}" in
+  check)
+    rm -f "$PILOT_RUN/.config-checked"
+    bash 3rdparty/verl/scripts/checkout_verl.sh --check
+    # Header inspection, small CPU tests and Hydra composition load no checkpoint or GPU model.
+    CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/14_lora_budget.py "$PILOT_MODEL" --json-out "$PILOT_RUN/lora-budget.json"
+    for pattern in test_muse_launch.py 'test_weight*.py' test_lora_budget.py test_memory_budget.py; do
+      CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" -m unittest discover -s tests -p "$pattern" -v
+    done
+    CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/13_qwen_lora.py "${PILOT_ARGS[@]}" --compose-only > "$PILOT_RUN/config-check.log" 2>&1
+    touch "$PILOT_RUN/.config-checked"
+    echo "Configuration passed. Full config: $PILOT_RUN/config-check.log"
+    ;;
+  ray)
+    : "${CUDA_VISIBLE_DEVICES:?Set CUDA_VISIBLE_DEVICES to the four GPUs allocated to this run}"
+    "$PILOT_PYTHON" glimmer_rl/10_start_ray.py --work-dir "$WORK_DIR" --trainer-gpus 2 --rollout-gpus 2 2>&1 | tee "$PILOT_RUN/ray.log"
+    ;;
+  train)
+    : "${CUDA_VISIBLE_DEVICES:?Set CUDA_VISIBLE_DEVICES to the same four GPUs as the Ray head}"
+    if [[ ! -f "$PILOT_RUN/.config-checked" ]]; then
+      echo "Run '$0 check' successfully before training." >&2
+      exit 1
+    fi
+    "$PILOT_PYTHON" glimmer_rl/13_qwen_lora.py "${PILOT_ARGS[@]}" --execute 2>&1 | tee "$PILOT_RUN/train.log"
+    "$PILOT_PYTHON" glimmer_rl/15_weight_space.py "$PILOT_RUN" --require-update
+    ;;
+  report)
+    "$PILOT_PYTHON" glimmer_rl/15_weight_space.py "$PILOT_RUN" --require-update
+    ;;
+  *) echo "Usage: bash $0 {check|ray|train|report}" >&2; exit 2 ;;
+esac

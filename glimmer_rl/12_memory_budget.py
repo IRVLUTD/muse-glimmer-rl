@@ -14,9 +14,8 @@ from pathlib import Path
 import struct
 
 
-def inspect_checkpoint(model):
+def checkpoint_tensors(model):
     index = json.loads((model / "model.safetensors.index.json").read_text())
-    groups = Counter()
     for shard in sorted(set(index["weight_map"].values())):
         with (model / shard).open("rb") as handle:
             size_bytes = handle.read(8)
@@ -34,7 +33,13 @@ def inspect_checkpoint(model):
             shape = item["shape"]
             if any(not isinstance(n, int) or n < 0 for n in shape):
                 raise ValueError(f"invalid tensor shape: {name}")
-            groups[".".join(name.split(".")[:2])] += prod(shape)
+            yield name, item
+
+
+def inspect_checkpoint(model):
+    groups = Counter()
+    for name, item in checkpoint_tensors(model):
+        groups[".".join(name.split(".")[:2])] += prod(item["shape"])
     return groups
 
 

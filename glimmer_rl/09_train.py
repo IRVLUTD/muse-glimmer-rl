@@ -25,12 +25,21 @@ def build_command(args):
     if min(args.updates, args.prompt_tokens, args.response_tokens) < 1:
         raise ValueError("updates and token budgets must be positive")
     model, run, work = (str(p.expanduser().resolve()) for p in (args.model, args.run_dir, args.work_dir))
-    data = str((ROOT / "glimmer_rl/02_libero_task0_state0.json").resolve())
-    module = "pear.rollout.server,pear.models.muse_glimmer.tool_parser"
+    family = getattr(args, "family", "muse")
+    if family == "qwen-lora":
+        data = str(ROOT / "pear/envs/libero/configs/libero_gso_all.json")
+        validation = str(ROOT / "pear/envs/libero/configs/libero_goal_val.json")
+        module = "pear.rollout.server,pear.models.qwen3_5.tool_parser"
+        model_config = "+qwen_lora_ada=config"
+    else:
+        data = str((ROOT / "glimmer_rl/02_libero_task0_state0.json").resolve())
+        validation = data
+        module = "pear.rollout.server,pear.models.muse_glimmer.tool_parser"
+        model_config = "+muse_glimmer=config"
     overrides = [
-        "+muse_glimmer=config", f"actor_rollout_ref.model.path={json.dumps(model)}",
+        model_config, f"actor_rollout_ref.model.path={json.dumps(model)}",
         f"run_dir={json.dumps(run)}", f"data.train_files=[{json.dumps(data)}]",
-        f"data.val_files=[{json.dumps(data)}]", f"data.train_batch_size={args.batch_groups}",
+        f"data.val_files=[{json.dumps(validation)}]", f"data.train_batch_size={args.batch_groups}",
         f"data.max_prompt_length={args.prompt_tokens}", f"data.max_response_length={args.response_tokens}",
         f"actor_rollout_ref.rollout.max_model_len={args.prompt_tokens + args.response_tokens}",
         f"actor_rollout_ref.actor.ppo_mini_batch_size={args.batch_groups}",
@@ -59,13 +68,30 @@ def build_command(args):
         f"+ray_kwargs.ray_init.runtime_env.env_vars.LIBERO_MESA_DIR={json.dumps(work + '/envs/mesa')}",
     ]
     if args.stream_optimizer:
+        if family == "qwen-lora":
+            raise ValueError("the Qwen LoRA pilot uses ordinary AdamW; leave streamed optimizer disabled")
         overrides += ["actor_rollout_ref.actor.fsdp_config.stream_optimizer_states=true",
                       "actor_rollout_ref.actor.fsdp_config.optimizer_offload_step=true"]
+    if getattr(args, "log_weight_space", False):
+        if args.trainer_nodes != 1 or args.rollout_nodes != 1:
+            raise ValueError("weight-space collection currently supports the single-node pilot only")
+        overrides += ["actor_rollout_ref.actor.fsdp_config.weight_space_logging=true",
+                      f"++ray_kwargs.ray_init.runtime_env.env_vars.PEAR_WEIGHT_LOG_DIR={json.dumps(run + '/weight-space')}"]
+    if args.wandb:
+        overrides += [f"++ray_kwargs.ray_init.runtime_env.env_vars.WANDB_BASE_URL={json.dumps(getattr(args, 'wandb_base_url', 'https://api.forge.coreweave.com'))}"]
+        entity = getattr(args, "wandb_entity", None)
+        if entity:
+            overrides += [f"++ray_kwargs.ray_init.runtime_env.env_vars.WANDB_ENTITY={json.dumps(entity)}"]
+    # PEAR's unmodified turn records include text/reasoning/tool actions under
+    # sim/. veRL also dumps the completed training batch beside them.
+    if family == "qwen-lora":
+        overrides += [f"trainer.rollout_data_dir={json.dumps(run + '/rollouts')}"]
     return [sys.executable, "-m", "pear.trainer.main", *overrides, *args.overrides]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--family", choices=["muse", "qwen-lora"], default="muse")
     ap.add_argument("--model", type=Path, required=True)
     ap.add_argument("--work-dir", type=Path, required=True)
     ap.add_argument("--run-dir", type=Path, required=True)
@@ -81,6 +107,9 @@ def main():
     ap.add_argument("--response-tokens", type=int, default=8192)
     ap.add_argument("--dtype", choices=["bfloat16", "float32"], default="bfloat16")
     ap.add_argument("--wandb", action="store_true")
+    ap.add_argument("--wandb-base-url", default="https://api.forge.coreweave.com")
+    ap.add_argument("--wandb-entity", default="maylynn-the-university-of-texas-at-dallas")
+    ap.add_argument("--log-weight-space", action="store_true")
     ap.add_argument("--stream-optimizer", action="store_true", help="Opt into CPU-state chunked AdamW after its GPU parity test passes")
     ap.add_argument("--execute", action="store_true")
     ap.add_argument("--compose-only", action="store_true", help="Resolve the real Hydra configuration without starting Ray or loading weights")
@@ -101,7 +130,11 @@ def main():
         return 0
     model = args.model.expanduser().resolve()
     if not (model / "config.json").is_file():
-        ap.error("local model config.json is missing; download the Muse checkpoint first")
+        ap.error("local model config.json is missing; download the selected checkpoint first")
+    config = json.loads((model / "config.json").read_text())
+    expected_type = "qwen3_5" if args.family == "qwen-lora" else "muse_glimmer"
+    if config.get("model_type") != expected_type:
+        ap.error(f"selected family requires model_type={expected_type}, found {config.get('model_type')}")
     subprocess.run(["bash", str(ROOT / "3rdparty/verl/scripts/checkout_verl.sh"), "--check"], check=True)
     # Check capacity before the trainer can wait indefinitely for placement groups.
     import ray
@@ -112,13 +145,16 @@ def main():
     if resources.get("GPU", 0) < required or not all(resources.get(k, 0) > 0 for k in ("trainer", "rollout", "libero")):
         ap.error(f"Ray needs {required} total GPUs and trainer/rollout/libero resources; found {resources}")
     run = args.run_dir.expanduser().resolve()
+    if args.family == "qwen-lora" and (run / "launch.json").exists():
+        ap.error("this pilot run was already launched; use a fresh --run-dir so diagnostics cannot mix attempts")
     run.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(ROOT) + ":" + str(ROOT / "3rdparty/verl/src")
-    environment["VERL_USE_EXTERNAL_MODULES"] = "pear.rollout.server,pear.models.muse_glimmer.tool_parser"
+    parser_module = "pear.models.qwen3_5.tool_parser" if args.family == "qwen-lora" else "pear.models.muse_glimmer.tool_parser"
+    environment["VERL_USE_EXTERNAL_MODULES"] = "pear.rollout.server," + parser_module
     environment["RAY_ADDRESS"] = environment.get("RAY_ADDRESS", "auto")
     environment["PEAR_LOG_DIR"] = str(run / "sim")
-    environment["LOCAL_DIR"] = str(args.work_dir.expanduser().resolve() / "cache" / "muse")
+    environment["LOCAL_DIR"] = str(args.work_dir.expanduser().resolve() / "cache" / args.family)
     (run / "launch.json").write_text(json.dumps({"command": command, "model": str(model)}, indent=2))
     # Apply PEAR's cache/compiler/library environment before importing CUDA packages.
     shell = 'source "$1/scripts/gpu_process_variables.sh" "$2"; shift 2; exec "$@"'

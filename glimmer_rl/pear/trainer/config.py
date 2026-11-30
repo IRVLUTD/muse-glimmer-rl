@@ -17,9 +17,14 @@ class PearFSDPEngineConfig(FSDPEngineConfig):
     use_gpu_backend: bool = False
     # The original chunked AdamW update without a model-family kernel backend.
     stream_optimizer_states: bool = False
+    weight_space_logging: bool = False
+    weight_space_sample_elements: int = 2048
 
     def __post_init__(self) -> None:
         super().__post_init__()
+
+        if self.weight_space_sample_elements < 1:
+            raise ValueError("weight_space_sample_elements must be positive")
 
         if self.stream_optimizer_states and not self.optimizer_offload_step:
             raise ValueError("stream_optimizer_states requires optimizer_offload_step=true")
@@ -35,7 +40,7 @@ class PearFSDPEngineConfig(FSDPEngineConfig):
                 "whose stream it is."
             )
         # importing this class registered PEAR's engine; another device or vendor key may still win the lookup
-        if self.kernels or self.stream_optimizer_states:
+        if self.kernels or self.stream_optimizer_states or self.weight_space_logging:
             PearFSDPEngine.require_registered(self.strategy)
 
 

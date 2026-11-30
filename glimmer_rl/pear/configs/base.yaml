@@ -57,6 +57,8 @@ actor_rollout_ref:
       kernels: null
       # Whether the kernels install the backend of the machine's GPU generation beside what they install on any GPU
       use_gpu_backend: false
+      weight_space_logging: false
+      weight_space_sample_elements: 2048
   rollout:
     _target_: pear.rollout.config.PearRolloutConfig  # verl's rollout config with the two keys below
     name: vllm  # PEAR's vLLM replica, which pear.rollout.server registers under verl's name

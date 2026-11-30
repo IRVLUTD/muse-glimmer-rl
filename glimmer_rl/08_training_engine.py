@@ -1,4 +1,5 @@
 import gc
+import os
 from collections.abc import Callable
 from functools import partial
 from typing import Any
@@ -41,6 +42,7 @@ class PearFSDPEngine(FSDPEngineWithLMHead):
         # read by verl's guard: a family's fused forward returns the log-probs at score centering's head ids
         self.support_fused_score_centering = self.kernels is not None
         self.streamed_adamw = None
+        self.weight_probe = None
 
     @classmethod
     def require_registered(cls, strategy: str) -> None:
@@ -54,6 +56,13 @@ class PearFSDPEngine(FSDPEngineWithLMHead):
 
     def initialize(self) -> None:
         super().initialize()
+
+        if getattr(self.engine_config, "weight_space_logging", False) and not self.engine_config.forward_only:
+            from pear.trainer.weight_probe import WeightSpaceProbe
+            self.weight_probe = WeightSpaceProbe(
+                self.module, os.environ["PEAR_WEIGHT_LOG_DIR"], rank=self.rank,
+                sample_elements=self.engine_config.weight_space_sample_elements,
+            )
 
         if self.use_gpu_backend:
             # the model, its modules and the imported libraries leave the garbage collector's generations: a full
@@ -104,6 +113,18 @@ class PearFSDPEngine(FSDPEngineWithLMHead):
     def forward_backward_batch(
         self, data: TensorDict, loss_function: Callable, forward_only: bool = False
     ) -> list[TensorDict]:
+        if self.weight_probe is not None:
+            self.weight_probe.active = not forward_only
+            self.weight_probe.global_step = tu.get_non_tensor_data(data=data, key="global_steps", default=None)
+        try:
+            return self._pear_forward_backward_batch(data, loss_function, forward_only)
+        finally:
+            if self.weight_probe is not None:
+                self.weight_probe.active = False
+
+    def _pear_forward_backward_batch(
+        self, data: TensorDict, loss_function: Callable, forward_only: bool = False
+    ) -> list[TensorDict]:
         run = partial(super().forward_backward_batch, data, loss_function, forward_only)
         if not self.use_gpu_backend:
             return run()
@@ -114,6 +135,16 @@ class PearFSDPEngine(FSDPEngineWithLMHead):
                 self.optimizer_zero_grad()
 
         return self.kernels.run_checked(run, before_rerun)
+
+    def optimizer_step(self):
+        # Observe accumulated gradients before the parent clips/checks them;
+        # the optimizer and its skip-on-nonfinite behavior remain unchanged.
+        if self.weight_probe is not None:
+            self.weight_probe.before_step()
+        grad_norm = super().optimizer_step()
+        if self.weight_probe is not None:
+            self.weight_probe.after_step(grad_norm)
+        return grad_norm
 
     def prepare_model_inputs(self, micro_batch: TensorDict) -> tuple[dict, dict]:
         model_inputs, output_args = super().prepare_model_inputs(micro_batch)

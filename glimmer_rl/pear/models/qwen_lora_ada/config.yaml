@@ -1,0 +1,35 @@
+# @package _global_
+# Candidate local pilot, not the paper's full-weight, long-context recipe.
+# Native vLLM/Transformers paths avoid H100/Blackwell-specific PEAR kernels.
+data:
+  image_patch_size: 16
+  pixel_dtype: bf16
+actor_rollout_ref:
+  model:
+    use_fused_kernels: false
+    use_liger: false
+    use_remove_padding: false
+    enable_gradient_checkpointing: true
+    override_config:
+      attn_implementation: sdpa
+    lora_rank: 16
+    lora_alpha: 32
+    # Exact language-model attention paths only; vision, MLP, MTP and head
+    # are excluded. The checkpoint audit verifies the actual matching count.
+    target_modules: 'model\.language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|o_proj)'
+  actor:
+    fsdp_config:
+      # Frozen base weights must be BF16 at rest, not FP32 master weights.
+      model_dtype: bf16
+      strategy: fsdp2
+      kernels: null
+      use_gpu_backend: false
+      ulysses_sequence_parallel_size: 1
+      optimizer_offload: true
+      optimizer_offload_step: false
+      stream_optimizer_states: false
+  rollout:
+    kernels: null
+    fp32_modules: [A_log]
+    multi_turn:
+      format: qwen3_8

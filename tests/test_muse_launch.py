@@ -37,12 +37,33 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("actor_rollout_ref.actor.fsdp_config.stream_optimizer_states=true", stream)
         self.assertIn("actor_rollout_ref.actor.fsdp_config.optimizer_offload_step=true", stream)
 
+    def test_qwen_pilot_uses_qwen_parser_and_original_stage_one_tasks(self):
+        command = launch.build_command(self.args(family="qwen-lora"))
+        self.assertIn("+qwen_lora_ada=config", command)
+        self.assertTrue(any("pear.models.qwen3_5.tool_parser" in arg for arg in command))
+        self.assertTrue(any("libero_gso_all.json" in arg for arg in command))
+        self.assertTrue(any("libero_goal_val.json" in arg for arg in command))
+        self.assertFalse(any("muse_glimmer" in arg for arg in command))
+        with self.assertRaisesRegex(ValueError, "ordinary AdamW"):
+            launch.build_command(self.args(family="qwen-lora", stream_optimizer=True))
+
     def test_numbered_sources_are_the_runtime_sources(self):
         pairs = {"pear/trainer/main.py": "06_trainer_main.py", "pear/trainer/runner.py": "07_training_runner.py",
                  "pear/trainer/engine.py": "08_training_engine.py", "pear/agent_loop/agent_loop.py": "03_agent_loop.py",
                  "pear/envs/tool.py": "04_environment_tool.py", "pear/configs/training.yaml": "05_training.yaml"}
         for runtime, numbered in pairs.items():
             self.assertEqual((ROOT / runtime).resolve(), ROOT / "glimmer_rl" / numbered)
+
+    def test_coreweave_and_weight_metrics_are_forwarded_without_credentials(self):
+        command = launch.build_command(self.args(family="qwen-lora", wandb=True, log_weight_space=True,
+                                                 wandb_entity="research-team"))
+        self.assertIn("actor_rollout_ref.actor.fsdp_config.weight_space_logging=true", command)
+        self.assertTrue(any("WANDB_BASE_URL" in item and "api.forge.coreweave.com" in item for item in command))
+        self.assertTrue(any('WANDB_ENTITY="research-team"' in item for item in command))
+        self.assertTrue(any('trainer.rollout_data_dir=' in item for item in command))
+        self.assertFalse(any("API_KEY" in item for item in command))
+        with self.assertRaisesRegex(ValueError, "single-node"):
+            launch.build_command(self.args(log_weight_space=True, trainer_nodes=2))
 
     def test_original_prompt_has_task_and_environment_slots(self):
         text = (ROOT / "pear/envs/system_prompt.md").read_text()

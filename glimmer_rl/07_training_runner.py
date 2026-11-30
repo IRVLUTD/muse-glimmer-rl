@@ -55,7 +55,11 @@ class PearTaskRunner(ABC):
                 try:
                     tracking = getattr(trainer, "logger", None)
                     if tracking is not None:
-                        tracking.finish(exit_code=0 if fit_succeeded else 1)
+                        try:
+                            if hasattr(trainer, "finish_weight_space_logging"):
+                                trainer.finish_weight_space_logging()
+                        finally:
+                            tracking.finish(exit_code=0 if fit_succeeded else 1)
                 finally:
                     tq.close()
 
