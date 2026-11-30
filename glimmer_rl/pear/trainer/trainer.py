@@ -139,12 +139,21 @@ class PearTrainer(SessionCapMixin, PPOTrainerSeparateAsync):
         self._reissue_queue: list[RestoredGroup] = []
         self._weight_reader = None
         self._episode_reader = None
+        self._output_view = None
         if "wandb" in config.trainer.logger:
             from pear.trainer.episode_metrics import EpisodeMetricReader
             self._episode_reader = EpisodeMetricReader(Path(config.run_dir) / "sim")
         if config.actor_rollout_ref.actor.fsdp_config.get("weight_space_logging", False):
             from pear.trainer.weight_metrics import WeightMetricReader
             self._weight_reader = WeightMetricReader(Path(config.run_dir) / "weight-space")
+
+    def on_train_begin(self):
+        super().on_train_begin()
+        if self._episode_reader is not None:
+            import wandb
+            from pear.trainer.model_outputs import ModelOutputView
+            self._output_view = ModelOutputView(Path(self.config.run_dir) / "sim", wandb)
+            self._output_view.start()
 
     def _update_actor(self, batch, metrics):
         batch = super()._update_actor(batch, metrics)
@@ -157,9 +166,13 @@ class PearTrainer(SessionCapMixin, PPOTrainerSeparateAsync):
             metrics.update(self._weight_reader.inventory_metrics())
         if self._episode_reader is not None:
             metrics.update(self._episode_reader.read_metrics())
+        if self._output_view is not None:
+            self._output_view.log_table(step=self.global_steps)
         return batch
 
     def finish_weight_space_logging(self):
+        if self._output_view is not None:
+            self._output_view.close()
         if self._weight_reader is not None and "wandb" in self.config.trainer.logger:
             from pear.trainer.weight_metrics import log_artifact
             log_artifact(self._weight_reader.directory)
