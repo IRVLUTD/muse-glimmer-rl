@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single-node Qwen pilot: full stage-one episode budget, four trajectories.
+# Single-node Qwen pilot: full stage-one episode budget, two trajectories.
 # Run check and gpu-check first; keep ray and train in separate tmux windows.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

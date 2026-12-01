@@ -57,7 +57,7 @@ class LaunchTests(unittest.TestCase):
         command = launch.build_command(self.args(family="qwen-lora", group_size=8, rollout_gpus=4))
         self.assertIn("run_sizes.sessions_per_replica=4", command)
 
-    def test_qwen_entrypoint_preserves_upstream_episode_budget_with_four_trajectories(self):
+    def test_qwen_entrypoint_preserves_upstream_episode_budget_with_two_trajectories(self):
         # Exercise the actual wrapper and argument parser, not duplicated defaults.
         result = subprocess.run([sys.executable, str(ROOT / 'glimmer_rl/13_qwen_lora.py'),
                                  '--model', '/models/Qwen', '--work-dir', '/work', '--run-dir', '/runs/qwen',
@@ -68,11 +68,11 @@ class LaunchTests(unittest.TestCase):
         upstream = (ROOT / 'third_party/pear-fork/examples/models/qwen3_8_27b_pear/train/run_stage1.sh')
         if upstream.is_file():
             self.assertIn('MAX_RESPONSE=${MAX_RESPONSE:-160000}', upstream.read_text())
-        for setting in ('data.max_response_length=160000', 'actor_rollout_ref.rollout.n=4',
+        for setting in ('data.max_response_length=160000', 'actor_rollout_ref.rollout.n=2',
                         'actor_rollout_ref.rollout.max_model_len=164096',
                         'actor_rollout_ref.actor.ppo_max_token_len_per_gpu=82048',
                         'actor_rollout_ref.actor.fsdp_config.ulysses_sequence_parallel_size=2',
-                        'run_sizes.sessions_per_replica=4', '+actor_rollout_ref.rollout.limit_images=641',
+                        'run_sizes.sessions_per_replica=2', '+actor_rollout_ref.rollout.limit_images=641',
                         '+data.apply_chat_template_kwargs.enable_thinking=true'):
             self.assertIn(setting, command)
 

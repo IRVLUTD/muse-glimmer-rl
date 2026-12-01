@@ -34,7 +34,8 @@ def build_command(args):
     replicas = args.rollout_nodes * args.rollout_gpus // args.tp
     # The async refill admits whole GRPO groups, so its global session cap
     # must accommodate at least rollout.n trajectories.
-    sessions_per_replica = max(4, (args.group_size + replicas - 1) // replicas)
+    minimum_sessions = 1 if family == "qwen-lora" else 4
+    sessions_per_replica = max(minimum_sessions, (args.group_size + replicas - 1) // replicas)
     if family == "qwen-lora":
         data = str(ROOT / "pear/envs/libero/configs/libero_gso_all.json")
         validation = str(ROOT / "pear/envs/libero/configs/libero_goal_val.json")
