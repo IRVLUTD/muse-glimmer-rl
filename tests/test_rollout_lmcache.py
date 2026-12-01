@@ -22,6 +22,11 @@ class LMCacheTests(unittest.TestCase):
         import yaml
         profile = yaml.safe_load((ROOT / 'pear/models/qwen_lora_ada/config.yaml').read_text())
         rollout = profile['actor_rollout_ref']['rollout']
+        self.assertTrue(profile['actor_rollout_ref']['model']['lora']['merge'])
+        engine = profile['actor_rollout_ref']['actor']['fsdp_config']
+        self.assertTrue(engine['stream_lora_export'])
+        self.assertFalse(engine['param_offload'])
+        self.assertFalse(engine['offload_policy'])
         # Reported checkpoint budget: 51.75 GiB BF16, TP2 on 48 GiB devices.
         for key in ('gpu_memory_utilization', 'standalone_gpu_memory_utilization'):
             self.assertGreater(48 * rollout[key], 51.75 / 2)

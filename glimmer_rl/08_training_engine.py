@@ -81,6 +81,23 @@ class PearFSDPEngine(FSDPEngineWithLMHead):
                 raise TypeError("streamed optimizer states require ordinary torch.optim.AdamW")
             self.streamed_adamw = StreamedAdamW(self.optimizer)
 
+    def get_per_tensor_param(self, layered_summon=False, base_sync_done=False, **kwargs):
+        if not getattr(self.engine_config, "stream_lora_export", False):
+            return super().get_per_tensor_param(layered_summon=layered_summon, base_sync_done=base_sync_done, **kwargs)
+        if self.model_config.lora_rank <= 0 or not self.model_config.lora.get("merge", False):
+            raise ValueError("stream_lora_export requires LoRA and model.lora.merge=true")
+        if self.model_config.hf_config.model_type != "qwen3_5":
+            raise ValueError("stream_lora_export currently supports the dense Qwen pilot only")
+        from pear.trainer.lora_export import stream_merged_lora_weights
+        from verl.utils.model import convert_weight_keys
+        print(f"[weight-sync] rank={self.rank} streaming merged LoRA weights without full CPU model copies", flush=True)
+        def weights():
+            for name, tensor in stream_merged_lora_weights(self.module, next(self.module.parameters()).device):
+                # Keep veRL's Transformers-to-checkpoint key conversion, applied
+                # to one tensor at a time rather than a gathered model copy.
+                yield from convert_weight_keys({name: tensor}, self.module).items()
+        return weights(), None
+
     def _build_module(self) -> torch.nn.Module:
         # here, not in the config class: the driver builds that too, and would import the kernels to ask them
         if self.use_gpu_backend:

@@ -19,12 +19,15 @@ class PearFSDPEngineConfig(FSDPEngineConfig):
     stream_optimizer_states: bool = False
     weight_space_logging: bool = False
     weight_space_sample_elements: int = 2048
+    stream_lora_export: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
 
         if self.weight_space_sample_elements < 1:
             raise ValueError("weight_space_sample_elements must be positive")
+        if self.stream_lora_export and (self.strategy != "fsdp2" or self.param_offload or self.offload_policy):
+            raise ValueError("stream_lora_export requires FSDP2 with GPU-resident parameter shards")
 
         if self.stream_optimizer_states and not self.optimizer_offload_step:
             raise ValueError("stream_optimizer_states requires optimizer_offload_step=true")
@@ -40,7 +43,7 @@ class PearFSDPEngineConfig(FSDPEngineConfig):
                 "whose stream it is."
             )
         # importing this class registered PEAR's engine; another device or vendor key may still win the lookup
-        if self.kernels or self.stream_optimizer_states or self.weight_space_logging:
+        if self.kernels or self.stream_optimizer_states or self.weight_space_logging or self.stream_lora_export:
             PearFSDPEngine.require_registered(self.strategy)
 
 
@@ -55,6 +58,10 @@ class RunConfig:
         from pear.rollout.config import PearRolloutConfig
         # Catch a missing recipe block before Ray starts loading either model pool.
         PearRolloutConfig.validate_lmcache_config(self.config.actor_rollout_ref.rollout.custom)
+        actor = self.config.actor_rollout_ref
+        if actor.actor.fsdp_config.get("stream_lora_export", False):
+            if actor.model.lora_rank <= 0 or not actor.model.lora.get("merge", False):
+                raise ValueError("stream_lora_export requires LoRA and model.lora.merge=true")
         self._set_sizes()
 
         # verl merges the workers' environment into its own outside this config, where a value that interpolates one of

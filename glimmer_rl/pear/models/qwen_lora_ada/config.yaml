@@ -14,6 +14,10 @@ actor_rollout_ref:
       attn_implementation: sdpa
     lora_rank: 16
     lora_alpha: 32
+    # The async NCCL transport loads dense weights, not adapter requests.
+    # Serve merged copies while keeping the training adapters separate.
+    lora:
+      merge: true
     # Exact language-model attention paths only; vision, MLP, MTP and head
     # are excluded. The checkpoint audit verifies the actual matching count.
     target_modules: 'model\.language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|o_proj)'
@@ -21,6 +25,9 @@ actor_rollout_ref:
     fsdp_config:
       # Frozen base weights must be BF16 at rest, not FP32 master weights.
       model_dtype: bf16
+      param_offload: false
+      offload_policy: false
+      stream_lora_export: true
       strategy: fsdp2
       kernels: null
       use_gpu_backend: false

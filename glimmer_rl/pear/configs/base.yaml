@@ -59,6 +59,7 @@ actor_rollout_ref:
       use_gpu_backend: false
       weight_space_logging: false
       weight_space_sample_elements: 2048
+      stream_lora_export: false
   rollout:
     _target_: pear.rollout.config.PearRolloutConfig  # verl's rollout config with the two keys below
     name: vllm  # PEAR's vLLM replica, which pear.rollout.server registers under verl's name
