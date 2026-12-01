@@ -10,6 +10,10 @@ actor_rollout_ref:
     use_liger: false
     use_remove_padding: false
     enable_gradient_checkpointing: true
+    # Keep checkpoint inputs in pinned CPU memory until backward needs them.
+    # The generic full-vocabulary score-centering gradient needs several GiB
+    # beyond the forward peak on these 48 GiB training GPUs.
+    enable_activation_offload: true
     override_config:
       attn_implementation: sdpa
     lora_rank: 16
