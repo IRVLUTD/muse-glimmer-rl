@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pear <pear@localhost>
+Date: Mon, 17 Sep 2001 00:00:00 +0000
+Subject: [PATCH] [trainer] fix: bound score-centering workspace on 48 GiB GPUs
+
+Use 256 rows rather than 4096 for the temporary fp32 softmax workspace.
+The full-vocabulary normalizer, sampler head and loss stay unchanged.
+Check loss and backward parity against the previous chunk size, including
+BF16, repeated token ids and a partial final chunk.
+---
+diff --git a/verl/trainer/ppo/score_centering.py b/verl/trainer/ppo/score_centering.py
+--- a/verl/trainer/ppo/score_centering.py
++++ b/verl/trainer/ppo/score_centering.py
+@@ -16,7 +16,9 @@
+ from verl.workers.config import ActorConfig
+ from verl.workers.utils.losses import ppo_loss
+ 
+-TOPK_LOG_PROB_CHUNK_SIZE = 4096
++# Bound the fp32 workspace for large vocabularies on 48 GiB GPUs.
++# This changes only rows per temporary buffer, not the head size or normalizer.
++TOPK_LOG_PROB_CHUNK_SIZE = 256
+ 
+ 
+ def dummy_rollout_topk(
+@@ -143,7 +145,7 @@
+     Args:
+         logits: Trainer logits, shape (N, V), any float dtype.
+         token_ids: Token ids to gather, shape (N, k), any integer dtype.
+-        chunk_size: Number of rows processed per chunk. Default: 4096.
++        chunk_size: Number of rows processed per chunk. Default: 256.
+ 
+     Returns:
+         Log-probs of ``token_ids`` under the full-vocab softmax of ``logits``, shape (N, k),
+diff --git a/tests/trainer/ppo/test_score_centering_workspace_on_cpu.py b/tests/trainer/ppo/test_score_centering_workspace_on_cpu.py
+new file mode 100644
+--- /dev/null
++++ b/tests/trainer/ppo/test_score_centering_workspace_on_cpu.py
+@@ -0,0 +1,49 @@
++"""The bounded workspace preserves score centering values and gradients."""
++
++import pytest
++import torch
++
++from verl.trainer.ppo.score_centering import (
++    TOPK_LOG_PROB_CHUNK_SIZE,
++    score_centering_correction,
++    score_centering_weight_fn,
++    topk_log_probs_from_logits,
++)
++
++
++@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
++def test_bounded_workspace_preserves_loss_and_gradient(dtype):
++    torch.manual_seed(17)
++    # Cross two 256-row boundaries and exercise a partial final chunk.
++    rows, vocab, k = 515, 127, 32
++    original = torch.randn(rows, vocab, dtype=dtype)
++    sampler = torch.randn(rows, vocab).log_softmax(-1)
++    # Repeated ids exercise scatter_add in the custom backward as well.
++    ids = torch.randint(vocab, (rows, k))
++    ids[:, 1] = ids[:, 0]
++    sampler_head = sampler.gather(-1, ids)
++    coefficients = torch.randn(rows)
++    weight_fn = score_centering_weight_fn(None, 2.0)
++
++    def evaluate(chunk_size):
++        logits = original.clone().requires_grad_(True)
++        kwargs = {} if chunk_size is None else {"chunk_size": chunk_size}
++        head = topk_log_probs_from_logits(logits, ids, **kwargs)
++        if chunk_size is None:
++            assert head.grad_fn.chunk_size == TOPK_LOG_PROB_CHUNK_SIZE == 256
++        correction, _, _ = score_centering_correction(head, sampler_head, weight_fn)
++        # Include a sampled-token path sharing the logits, as in training.
++        sampled = logits.float().log_softmax(-1).gather(-1, ids[:, :1]).squeeze(-1)
++        loss = (coefficients * (correction - sampled)).mean()
++        gradient, = torch.autograd.grad(loss, logits)
++        return head.detach(), loss.detach(), gradient
++
++    actual = evaluate(None)
++    reference = evaluate(4096)
++    for observed, expected in zip(actual, reference, strict=True):
++        assert torch.isfinite(observed).all()
++        torch.testing.assert_close(observed, expected, rtol=0, atol=0)
++
++    # Independently check normalization against a full-vocabulary reference.
++    expected_head = original.float().log_softmax(-1).gather(-1, ids)
++    torch.testing.assert_close(actual[0], expected_head, rtol=1e-5, atol=1e-5)
