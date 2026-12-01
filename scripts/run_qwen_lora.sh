@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Single-node Qwen pilot. Run check first; keep ray and train in separate tmux windows.
+# Single-node Qwen pilot: full stage-one episode budget, four trajectories.
+# Run check and gpu-check first; keep ray and train in separate tmux windows.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -18,11 +19,11 @@ PILOT_ARGS=(--model "$PILOT_MODEL" --work-dir "$WORK_DIR" --run-dir "$PILOT_RUN"
             --trainer-gpus 2 --rollout-gpus 2 --wandb-base-url "$WANDB_BASE_URL" --wandb-entity "$WANDB_ENTITY")
 case "${1:-}" in
   check)
-    rm -f "$PILOT_RUN/.config-checked"
+    rm -f "$PILOT_RUN/.config-checked" "$PILOT_RUN/.gpu-checked"
     bash 3rdparty/verl/scripts/checkout_verl.sh --check
     # Header inspection, small CPU tests and Hydra composition load no checkpoint or GPU model.
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/14_lora_budget.py "$PILOT_MODEL" --json-out "$PILOT_RUN/lora-budget.json"
-    for pattern in test_muse_launch.py 'test_weight*.py' test_episode_metrics.py test_model_outputs.py test_rollout_lmcache.py test_lora_budget.py test_memory_budget.py test_lora_export.py; do
+    for pattern in test_muse_launch.py 'test_weight*.py' test_episode_metrics.py test_model_outputs.py test_rollout_lmcache.py test_lora_budget.py test_memory_budget.py test_lora_export.py test_qwen_lora_head.py; do
       CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" -m unittest discover -s tests -p "$pattern" -v
     done
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" -m pytest -q \
@@ -30,6 +31,13 @@ case "${1:-}" in
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/13_qwen_lora.py "${PILOT_ARGS[@]}" --compose-only > "$PILOT_RUN/config-check.log" 2>&1
     touch "$PILOT_RUN/.config-checked"
     echo "Configuration passed. Full config: $PILOT_RUN/config-check.log"
+    ;;
+  gpu-check)
+    : "${CUDA_VISIBLE_DEVICES:?Select one allocated GPU for the small head parity test}"
+    rm -f "$PILOT_RUN/.gpu-checked"
+    "$PILOT_PYTHON" -c 'import torch; assert torch.cuda.is_available(), "GPU check requires CUDA"'
+    "$PILOT_PYTHON" -m unittest discover -s tests -p test_qwen_lora_head.py -v
+    touch "$PILOT_RUN/.gpu-checked"
     ;;
   ray)
     : "${CUDA_VISIBLE_DEVICES:?Set CUDA_VISIBLE_DEVICES to the four GPUs allocated to this run}"
@@ -41,11 +49,15 @@ case "${1:-}" in
       echo "Run '$0 check' successfully before training." >&2
       exit 1
     fi
+    if [[ ! -f "$PILOT_RUN/.gpu-checked" ]]; then
+      echo "Run '$0 gpu-check' successfully for this run before training the chunked head." >&2
+      exit 1
+    fi
     "$PILOT_PYTHON" glimmer_rl/13_qwen_lora.py "${PILOT_ARGS[@]}" --execute 2>&1 | tee "$PILOT_RUN/train.log"
     "$PILOT_PYTHON" glimmer_rl/15_weight_space.py "$PILOT_RUN" --require-update
     ;;
   report)
     "$PILOT_PYTHON" glimmer_rl/15_weight_space.py "$PILOT_RUN" --require-update
     ;;
-  *) echo "Usage: bash $0 {check|ray|train|report}" >&2; exit 2 ;;
+  *) echo "Usage: bash $0 {check|gpu-check|ray|train|report}" >&2; exit 2 ;;
 esac

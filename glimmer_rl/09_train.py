@@ -26,6 +26,11 @@ def build_command(args):
         raise ValueError("updates and token budgets must be positive")
     model, run, work = (str(p.expanduser().resolve()) for p in (args.model, args.run_dir, args.work_dir))
     family = getattr(args, "family", "muse")
+    sequence_parallel = getattr(args, "sequence_parallel", 1)
+    if sequence_parallel < 1 or args.trainer_gpus % sequence_parallel:
+        raise ValueError("trainer GPUs per node must be divisible by positive sequence parallel size")
+    context_tokens = args.prompt_tokens + args.response_tokens
+    training_tokens_per_gpu = (context_tokens + sequence_parallel - 1) // sequence_parallel
     replicas = args.rollout_nodes * args.rollout_gpus // args.tp
     # The async refill admits whole GRPO groups, so its global session cap
     # must accommodate at least rollout.n trajectories.
@@ -48,7 +53,8 @@ def build_command(args):
         f"actor_rollout_ref.rollout.max_model_len={args.prompt_tokens + args.response_tokens}",
         f"actor_rollout_ref.actor.ppo_mini_batch_size={args.batch_groups}",
         "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1",
-        f"actor_rollout_ref.actor.ppo_max_token_len_per_gpu={args.prompt_tokens + args.response_tokens}",
+        f"actor_rollout_ref.actor.ppo_max_token_len_per_gpu={training_tokens_per_gpu}",
+        f"actor_rollout_ref.actor.fsdp_config.ulysses_sequence_parallel_size={sequence_parallel}",
         f"actor_rollout_ref.rollout.n={args.group_size}",
         f"actor_rollout_ref.rollout.dtype={args.dtype}",
         f"++actor_rollout_ref.actor.fsdp_config.mixed_precision.param_dtype={args.dtype}",
@@ -91,6 +97,9 @@ def build_command(args):
     if family == "qwen-lora":
         overrides += [f"trainer.rollout_data_dir={json.dumps(run + '/rollouts')}",
                       "run_sizes.seqs_per_session=1",
+                      # Match the upstream model recipe: 512px frames use 256 image tokens.
+                      f"+actor_rollout_ref.rollout.limit_images={context_tokens // 256}",
+                      "+data.apply_chat_template_kwargs.enable_thinking=true",
                       '++ray_kwargs.ray_init.runtime_env.env_vars.PEAR_LOG_TURNS="1"']
     return [sys.executable, "-m", "pear.trainer.main", *overrides, *args.overrides]
 
@@ -106,6 +115,7 @@ def main():
     ap.add_argument("--trainer-nodes", type=int, default=1)
     ap.add_argument("--rollout-nodes", type=int, default=1)
     ap.add_argument("--tp", type=int, default=2)
+    ap.add_argument("--sequence-parallel", type=int, default=1)
     ap.add_argument("--group-size", type=int, default=4)
     ap.add_argument("--batch-groups", type=int, default=2)
     ap.add_argument("--updates", type=int, default=1)

@@ -1,21 +1,23 @@
 # @package _global_
-# Candidate local pilot, not the paper's full-weight, long-context recipe.
-# Native vLLM/Transformers paths avoid H100/Blackwell-specific PEAR kernels.
+# Local LoRA adaptation with the original stage-one episode budget.
+# PEAR's portable chunked head; no H100/Blackwell-specific GPU backend.
+run_sizes:
+  max_num_seqs_per_replica: 1
 data:
   image_patch_size: 16
   pixel_dtype: bf16
 actor_rollout_ref:
   model:
-    use_fused_kernels: false
-    use_liger: false
-    use_remove_padding: false
+    use_fused_kernels: true
+    fused_kernel_options:
+      impl_backend: torch
+    use_liger: true
+    use_remove_padding: true
     enable_gradient_checkpointing: true
     # Keep checkpoint inputs in pinned CPU memory until backward needs them.
-    # The generic full-vocabulary score-centering gradient needs several GiB
-    # beyond the forward peak on these 48 GiB training GPUs.
     enable_activation_offload: true
     override_config:
-      attn_implementation: sdpa
+      attn_implementation: flash_attention_2
     lora_rank: 16
     lora_alpha: 32
     # The async NCCL transport loads dense weights, not adapter requests.
@@ -33,9 +35,9 @@ actor_rollout_ref:
       offload_policy: false
       stream_lora_export: true
       strategy: fsdp2
-      kernels: null
+      kernels: pear.models.qwen_lora_ada.training_kernels.QwenLoRATrainingKernels
       use_gpu_backend: false
-      ulysses_sequence_parallel_size: 1
+      ulysses_sequence_parallel_size: 2
       optimizer_offload: true
       optimizer_offload_step: false
       stream_optimizer_states: false
@@ -46,5 +48,10 @@ actor_rollout_ref:
     standalone_gpu_memory_utilization: 0.85
     kernels: null
     fp32_modules: [A_log]
+    engine_kwargs:
+      vllm:
+        # Keep semantic Mamba checkpoints instead of every prefix boundary.
+        # This controls cached reuse, not the episode's available context.
+        prefix_cache_retention_interval: 0
     multi_turn:
       format: qwen3_8

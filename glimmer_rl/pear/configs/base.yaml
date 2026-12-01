@@ -13,6 +13,8 @@ run_sizes:
   sessions_per_replica: null  # sessions a replica keeps generating, a recipe's to give; null: verl's keys stand
   # decoding slots per session a replica holds on average: a replica's share of the sessions drifts above the mean
   seqs_per_session: 2
+  # Optional decode concurrency cap, independent of admitted GRPO trajectories.
+  max_num_seqs_per_replica: null
   seqs_per_agent_worker: 8  # decoding slots per agent-loop process (templating, image processing, the calls)
 
 algorithm:

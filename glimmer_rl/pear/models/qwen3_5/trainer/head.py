@@ -38,7 +38,9 @@ class Fp32HeadLogProbs(torch.autograd.Function):
     def backward(ctx, grad_log_probs, grad_entropy):
         hidden_states, weight, ids, log_normalizers, entropy = ctx.saved_tensors
         grad_hidden_states = torch.empty_like(hidden_states)
-        grad_weight = torch.zeros(weight.shape, dtype=torch.float32, device=weight.device)
+        # LoRA freezes the output head: do not allocate or compute its full
+        # vocabulary-by-hidden gradient (about 4.7 GiB for Qwen's FP32 head).
+        grad_weight = torch.zeros(weight.shape, dtype=torch.float32, device=weight.device) if ctx.needs_input_grad[1] else None
 
         for rows in Fp32HeadLogProbs.chunks(hidden_states.shape[0]):
             # dL/dz = g - p sum_j g_j for the log-probs at ids, and - p (log p + H) g_H for the entropy
@@ -58,7 +60,7 @@ class Fp32HeadLogProbs(torch.autograd.Function):
             grad_logits = grad_logits.div_(ctx.temperature).to(hidden_states.dtype)
             Fp32HeadLogProbs.write_gradients(grad_logits, rows, hidden_states, weight, grad_hidden_states, grad_weight)
 
-        return grad_hidden_states, grad_weight.to(weight.dtype), None, None
+        return grad_hidden_states, grad_weight.to(weight.dtype) if grad_weight is not None else None, None, None
 
     @staticmethod
     def chunks(count: int):
@@ -81,7 +83,8 @@ class Fp32HeadLogProbs(torch.autograd.Function):
     def write_gradients(grad_logits, rows, hidden_states, weight, grad_hidden_states, grad_weight) -> None:
         """A chunk's hidden gradient and its part of the weight's, summed in fp32, from its logits' gradient."""
         grad_hidden_states[rows] = grad_logits @ weight
-        torch.addmm(grad_weight, grad_logits.t(), hidden_states[rows], out_dtype=torch.float32, out=grad_weight)
+        if grad_weight is not None:
+            torch.addmm(grad_weight, grad_logits.t(), hidden_states[rows], out_dtype=torch.float32, out=grad_weight)
 
 
 class Fp32Head:

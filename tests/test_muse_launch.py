@@ -1,5 +1,7 @@
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 
@@ -54,6 +56,30 @@ class LaunchTests(unittest.TestCase):
         # Two replicas can split the group, without increasing per-engine slots.
         command = launch.build_command(self.args(family="qwen-lora", group_size=8, rollout_gpus=4))
         self.assertIn("run_sizes.sessions_per_replica=4", command)
+
+    def test_qwen_entrypoint_preserves_upstream_episode_budget_with_four_trajectories(self):
+        # Exercise the actual wrapper and argument parser, not duplicated defaults.
+        result = subprocess.run([sys.executable, str(ROOT / 'glimmer_rl/13_qwen_lora.py'),
+                                 '--model', '/models/Qwen', '--work-dir', '/work', '--run-dir', '/runs/qwen',
+                                 '--trainer-gpus', '2', '--rollout-gpus', '2'],
+                                capture_output=True, text=True, check=True)
+        import shlex
+        command = shlex.split(result.stdout)
+        upstream = (ROOT / 'third_party/pear-fork/examples/models/qwen3_8_27b_pear/train/run_stage1.sh')
+        if upstream.is_file():
+            self.assertIn('MAX_RESPONSE=${MAX_RESPONSE:-160000}', upstream.read_text())
+        for setting in ('data.max_response_length=160000', 'actor_rollout_ref.rollout.n=4',
+                        'actor_rollout_ref.rollout.max_model_len=164096',
+                        'actor_rollout_ref.actor.ppo_max_token_len_per_gpu=82048',
+                        'actor_rollout_ref.actor.fsdp_config.ulysses_sequence_parallel_size=2',
+                        'run_sizes.sessions_per_replica=4', '+actor_rollout_ref.rollout.limit_images=641',
+                        '+data.apply_chat_template_kwargs.enable_thinking=true'):
+            self.assertIn(setting, command)
+
+    def test_sequence_parallel_size_must_fit_the_training_pool(self):
+        for size in (0, 3, 4):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, 'sequence parallel'):
+                launch.build_command(self.args(sequence_parallel=size))
 
     def test_numbered_sources_are_the_runtime_sources(self):
         pairs = {"pear/trainer/main.py": "06_trainer_main.py", "pear/trainer/runner.py": "07_training_runner.py",

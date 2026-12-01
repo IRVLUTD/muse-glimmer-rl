@@ -47,7 +47,21 @@ class LMCacheTests(unittest.TestCase):
         self.assertEqual(cfg.trainer.v1.sampler.max_inflight_sessions, 8)
         self.assertEqual(cfg.actor_rollout_ref.rollout.max_num_seqs, 8)
         self.assertEqual(cfg.actor_rollout_ref.rollout.agent.num_workers, 1)
+
+        # All four trajectories may be admitted while vLLM decodes one at a
+        # time. Admission must not be reduced to one (that deadlocks a group).
+        cfg.actor_rollout_ref.rollout.n = 4
+        cfg.run_sizes.sessions_per_replica = 4
+        cfg.run_sizes.max_num_seqs_per_replica = 1
+        run_config(cfg)._set_sizes()
+        self.assertEqual(cfg.trainer.v1.sampler.max_inflight_sessions, 4)
+        self.assertEqual(cfg.actor_rollout_ref.rollout.max_num_seqs, 1)
+        for cap in (0, -1, True, 1.5):
+            cfg.run_sizes.max_num_seqs_per_replica = cap
+            with self.subTest(cap=cap), self.assertRaisesRegex(ValueError, 'positive integer'):
+                run_config(cfg)._set_sizes()
         cfg.actor_rollout_ref.rollout.n = 2
+        cfg.run_sizes.max_num_seqs_per_replica = None
         cfg.run_sizes.sessions_per_replica = 4
         run_config(cfg)._set_sizes()
         self.assertEqual(cfg.actor_rollout_ref.rollout.agent.num_workers, 1)

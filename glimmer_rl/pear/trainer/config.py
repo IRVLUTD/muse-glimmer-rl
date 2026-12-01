@@ -85,5 +85,10 @@ class RunConfig:
                              "replicas * sessions_per_replica must be >= rollout.n")
 
         rollout.max_num_seqs = sizes.seqs_per_session * sizes.sessions_per_replica
+        decode_cap = getattr(sizes, "max_num_seqs_per_replica", None)
+        if decode_cap is not None:
+            if isinstance(decode_cap, bool) or not isinstance(decode_cap, int) or decode_cap < 1:
+                raise ValueError("max_num_seqs_per_replica must be a positive integer or null")
+            rollout.max_num_seqs = min(rollout.max_num_seqs, decode_cap)
         rollout.agent.num_workers = (replica_n * rollout.max_num_seqs + sizes.seqs_per_agent_worker - 1) // sizes.seqs_per_agent_worker
         self.config.trainer.v1.sampler.max_inflight_sessions = replica_n * sizes.sessions_per_replica
