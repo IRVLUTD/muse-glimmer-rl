@@ -18,10 +18,12 @@ PILOT_TRAINER_GPUS=${PILOT_TRAINER_GPUS:-2}
 PILOT_ROLLOUT_GPUS=${PILOT_ROLLOUT_GPUS:-2}
 PILOT_SEQUENCE_PARALLEL=${PILOT_SEQUENCE_PARALLEL:-2}
 PILOT_TP=${PILOT_TP:-2}
+PILOT_GROUP_SIZE=${PILOT_GROUP_SIZE:-2}
 mkdir -p "$TMPDIR" "$HF_HUB_CACHE" "$UV_CACHE_DIR" "$PILOT_RUN"
 PILOT_ARGS=(--model "$PILOT_MODEL" --work-dir "$WORK_DIR" --run-dir "$PILOT_RUN"
             --trainer-gpus "$PILOT_TRAINER_GPUS" --rollout-gpus "$PILOT_ROLLOUT_GPUS"
             --sequence-parallel "$PILOT_SEQUENCE_PARALLEL" --tp "$PILOT_TP"
+            --group-size "$PILOT_GROUP_SIZE"
             --wandb-base-url "$WANDB_BASE_URL" --wandb-entity "$WANDB_ENTITY" "${@:2}")
 case "${1:-}" in
   check)

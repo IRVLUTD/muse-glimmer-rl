@@ -12,7 +12,8 @@ export RAY_local_fs_capacity_threshold=${RAY_local_fs_capacity_threshold:-0.98}
 export NUM_CPUS=${NUM_CPUS:-$(getconf _NPROCESSORS_ONLN)}
 export OBJECT_STORE_GB=4
 export LIBERO_SERVERS_PER_NODE=2
-export PILOT_RUN=${PILOT_RUN:-/srv/nfs4/cgalab-cs94655/datadisk/may/muse-cluster/runs/qwen-85-92-01}
+export PILOT_RUN=${PILOT_RUN:-/srv/nfs4/cgalab-cs94655/datadisk/may/muse-cluster/runs/qwen-85-92-g4-01}
+export PILOT_GROUP_SIZE=${PILOT_GROUP_SIZE:-4}
 TRAINER_IP=${TRAINER_IP:-10.176.140.100}
 TRAINER_GPU_IDS=${TRAINER_GPU_IDS:-0,1,2,3}
 ROLLOUT_GPU_IDS=${ROLLOUT_GPU_IDS:-1,2}
@@ -24,6 +25,7 @@ export PILOT_SEQUENCE_PARALLEL=$PILOT_TRAINER_GPUS
 export PILOT_TP=$PILOT_ROLLOUT_GPUS
 OVERRIDES=(actor_rollout_ref.rollout.gpu_memory_utilization=0.75
            actor_rollout_ref.rollout.standalone_gpu_memory_utilization=0.75
+           algorithm.filter_groups.max_num_gen_batches=0
            +transfer_queue.backend.SimpleStorage.required_node_resource=trainer)
 MODE=${1:-}
 DRY_RUN=${CLUSTER_DRY_RUN:-0}

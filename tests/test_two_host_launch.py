@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -29,6 +30,20 @@ class TwoHostTests(unittest.TestCase):
         self.assertIn('trainer_gpus=4 rollout_gpus=2 sp=4 driver=pear_driver', output)
         self.assertIn('standalone_gpu_memory_utilization=0.75', output)
         self.assertIn('required_node_resource=trainer', output)
+        self.assertIn('algorithm.filter_groups.max_num_gen_batches=0', output)
+
+    def test_four_trajectories_keep_full_episode_budget_and_admission(self):
+        import shlex
+        result = subprocess.run([sys.executable, str(ROOT / 'glimmer_rl/13_qwen_lora.py'),
+                                 '--model', '/models/Qwen', '--work-dir', '/work', '--run-dir', '/runs/g4',
+                                 '--trainer-gpus', '4', '--rollout-gpus', '2',
+                                 '--sequence-parallel', '4', '--group-size', '4'],
+                                check=True, capture_output=True, text=True)
+        command = shlex.split(result.stdout)
+        for value in ('data.max_response_length=160000', 'actor_rollout_ref.rollout.n=4',
+                      'run_sizes.sessions_per_replica=4', 'data.train_batch_size=1',
+                      'actor_rollout_ref.actor.ppo_max_token_len_per_gpu=41024'):
+            self.assertIn(value, command)
 
     def test_two_shell_layers_forward_the_real_training_sizes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,6 +75,7 @@ class TwoHostTests(unittest.TestCase):
             self.assertEqual(args[args.index('--trainer-gpus') + 1], '4')
             self.assertEqual(args[args.index('--rollout-gpus') + 1], '2')
             self.assertEqual(args[args.index('--sequence-parallel') + 1], '4')
+            self.assertEqual(args[args.index('--group-size') + 1], '4')
             self.assertIn('--execute', args)
             self.assertEqual(calls[0]['driver'], 'pear_driver')
             self.assertEqual(calls[1]['argv'][-1], '--require-update')
