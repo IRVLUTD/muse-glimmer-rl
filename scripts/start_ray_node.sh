@@ -37,7 +37,9 @@ OBJECT_STORE_GB=${OBJECT_STORE_GB:-64}
 # shellcheck disable=SC2174  # the mode is for the directory named, not for the parents -p makes
 mkdir -p -m 700 "$LOCAL_DIR"
 export RAY_TMPDIR=${RAY_TMPDIR:-$LOCAL_DIR/ray}
-GPU_N=$(nvidia-smi -L | wc -l)
+# Advertise only the GPUs allocated to this node's role, respecting
+# CUDA_VISIBLE_DEVICES on a shared server.
+GPU_N=$("$VERL_ENV/bin/python" -c 'import torch; print(torch.cuda.device_count())')
 RAY=$VERL_ENV/bin/ray
 # Ray's processes import from it: the sitecustomize.py that presizes the descriptor table, which the raylet and
 # gcs_server inherit
@@ -56,6 +58,9 @@ configure_gpu_machine() {
   source "$ROOT/scripts/gpu_process_variables.sh" "$VERL_ENV"
   # the role, by which verl places the trainer's and the replicas' pools
   RESOURCES="{\"$ROLE\": $GPU_N}"
+  if [ "$ROLE" = trainer ] && [ -z "$HEAD_ADDRESS" ]; then
+    RESOURCES="{\"trainer\": $GPU_N, \"pear_driver\": 1}"
+  fi
   if [ "$ROLE" = rollout ]; then
     RESOURCES="{\"rollout\": $GPU_N, \"libero\": $LIBERO_SERVERS_PER_NODE}"
   fi

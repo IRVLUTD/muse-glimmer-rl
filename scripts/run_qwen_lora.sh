@@ -14,16 +14,22 @@ export WANDB_MODE=${WANDB_MODE:-online}
 PILOT_PYTHON="$WORK_DIR/envs/verl/bin/python"
 PILOT_MODEL=${PILOT_MODEL:-$WORK_DIR/models/Qwen3.8-27B}
 PILOT_RUN=${PILOT_RUN:-runs/qwen-lora-01}
+PILOT_TRAINER_GPUS=${PILOT_TRAINER_GPUS:-2}
+PILOT_ROLLOUT_GPUS=${PILOT_ROLLOUT_GPUS:-2}
+PILOT_SEQUENCE_PARALLEL=${PILOT_SEQUENCE_PARALLEL:-2}
+PILOT_TP=${PILOT_TP:-2}
 mkdir -p "$TMPDIR" "$HF_HUB_CACHE" "$UV_CACHE_DIR" "$PILOT_RUN"
 PILOT_ARGS=(--model "$PILOT_MODEL" --work-dir "$WORK_DIR" --run-dir "$PILOT_RUN"
-            --trainer-gpus 2 --rollout-gpus 2 --wandb-base-url "$WANDB_BASE_URL" --wandb-entity "$WANDB_ENTITY")
+            --trainer-gpus "$PILOT_TRAINER_GPUS" --rollout-gpus "$PILOT_ROLLOUT_GPUS"
+            --sequence-parallel "$PILOT_SEQUENCE_PARALLEL" --tp "$PILOT_TP"
+            --wandb-base-url "$WANDB_BASE_URL" --wandb-entity "$WANDB_ENTITY" "${@:2}")
 case "${1:-}" in
   check)
     rm -f "$PILOT_RUN/.config-checked" "$PILOT_RUN/.gpu-checked"
     bash 3rdparty/verl/scripts/checkout_verl.sh --check
     # Header inspection, small CPU tests and Hydra composition load no checkpoint or GPU model.
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" glimmer_rl/14_lora_budget.py "$PILOT_MODEL" --json-out "$PILOT_RUN/lora-budget.json"
-    for pattern in test_muse_launch.py 'test_weight*.py' test_episode_metrics.py test_model_outputs.py test_rollout_lmcache.py test_lora_budget.py test_memory_budget.py test_lora_export.py test_qwen_lora_head.py; do
+    for pattern in test_muse_launch.py test_two_host_launch.py 'test_weight*.py' test_episode_metrics.py test_model_outputs.py test_rollout_lmcache.py test_lora_budget.py test_memory_budget.py test_lora_export.py test_qwen_lora_head.py; do
       CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" -m unittest discover -s tests -p "$pattern" -v
     done
     CUDA_VISIBLE_DEVICES="" "$PILOT_PYTHON" -m pytest -q \
@@ -41,7 +47,7 @@ case "${1:-}" in
     ;;
   ray)
     : "${CUDA_VISIBLE_DEVICES:?Set CUDA_VISIBLE_DEVICES to the four GPUs allocated to this run}"
-    "$PILOT_PYTHON" glimmer_rl/10_start_ray.py --work-dir "$WORK_DIR" --trainer-gpus 2 --rollout-gpus 2 2>&1 | tee "$PILOT_RUN/ray.log"
+    "$PILOT_PYTHON" glimmer_rl/10_start_ray.py --work-dir "$WORK_DIR" --trainer-gpus "$PILOT_TRAINER_GPUS" --rollout-gpus "$PILOT_ROLLOUT_GPUS" 2>&1 | tee "$PILOT_RUN/ray.log"
     ;;
   train)
     : "${CUDA_VISIBLE_DEVICES:?Set CUDA_VISIBLE_DEVICES to the same four GPUs as the Ray head}"

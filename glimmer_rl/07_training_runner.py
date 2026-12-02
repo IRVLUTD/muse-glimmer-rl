@@ -1,4 +1,5 @@
 import time
+import os
 from abc import ABC, abstractmethod
 from pprint import pprint
 
@@ -90,7 +91,7 @@ class PearTaskRunner(ABC):
         return trainer.get_teacher_client()
 
 
-@ray.remote
+@ray.remote(resources={os.environ["PEAR_DRIVER_RESOURCE"]: 0.001} if os.environ.get("PEAR_DRIVER_RESOURCE") else {})
 class TrainingRunner(PearTaskRunner):
     """The runner of a training run: PEAR's trainer."""
 
